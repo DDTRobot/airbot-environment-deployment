@@ -1,4 +1,3 @@
-
 ​	D1 airbot-play Control Demo
 
 
@@ -28,6 +27,11 @@ python3 airbot_joy_D1.py --namespace d13042528 --port 50000
 ```
 
 <img src="1.png" alt="演示" width="400">
+
+
+
+
+
 Channel 1:右侧摇杆左右
 Channel 2:右侧摇杆前后
 Channel 3:左侧摇杆前后
