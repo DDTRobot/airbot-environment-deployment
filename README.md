@@ -93,3 +93,4 @@ Channel 8:右侧三级按键
 
 关节控制模式下：无控制
 
+开发文档：参考https://docs.airbots.online/airbot-play-python-sdk/latest/Python%20SDK/examples.html
