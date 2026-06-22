@@ -5,14 +5,14 @@
 ## 环境部署
 
 ```bash
-git clone http://git.ddt.dev:9281/wuyunzhou/airbot-environment-deployment.git
+git clone <repo-url>
 cd airbot-environment-deployment
 bash install.sh
 ```
 
 ## 运行
 
-打开机械臂服务(首次需要联网登录docker下载依赖)
+打开机械臂服务(首次需要联网登录)
 ```bash
 sudo airbot_server -i can1 -p 50000
 ```
@@ -21,7 +21,7 @@ sudo airbot_server -i can1 -p 50000
 ```bash
 python3 -m airbot_examples.task_kbd_ctrl -p 50000
 ```
-手柄控制机械臂(注意修改--namespace参数)
+手柄控制机械臂(注意修改--namespace参数，参考ros2 topic list的namespace)
 ```bash
 cd airbot-environment-deployment
 python3 airbot_joy_D1.py --namespace d13042528 --port 50000
