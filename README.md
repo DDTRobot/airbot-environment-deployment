@@ -1,27 +1,27 @@
 
-​	D1 airbot-play Control Demo
+​	基于D1控制求之机械臂演示
 
 
-## Environment Deployment
+## 环境部署
 
 ```bash
-git clone http://git.ddt.dev:9281/wuyunzhou/airbot-environment-deployment.git
+git clone <repo-url>
 cd airbot-environment-deployment
 bash install.sh
 ```
 
-## Run Package
+## 运行
 
-Starting the Docker service(Internet connection required for first time)
+打开机械臂服务(首次需要联网登录)
 ```bash
 sudo airbot_server -i can1 -p 50000
 ```
 
-Keyboard control
+键盘控制机械臂
 ```bash
 python3 -m airbot_examples.task_kbd_ctrl -p 50000
 ```
-Joystick control(Modify namespace)
+手柄控制机械臂(注意修改--namespace参数，参考ros2 topic list的namespace)
 ```bash
 cd airbot-environment-deployment
 python3 airbot_joy_D1.py --namespace d13042528 --port 50000
