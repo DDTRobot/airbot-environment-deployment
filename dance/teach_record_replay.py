@@ -114,6 +114,79 @@ def do_record(args):
     print(f'已保存 {len(frames)} 帧到 {path}  (时长 {meta["duration"]:.1f}s)')
 
 
+# ----------------------------------------------------------------------------- 关键帧录制（一拍一个定格姿态）
+def do_keyframe(args):
+    """
+    关键帧录制：进入重力补偿，你把机械臂摆到一个姿态后按回车，记录当前这一个
+    静止姿态作为"一拍的定格"。重复摆姿态+回车，攒出一串关键帧。
+    播放时(dance_to_music.py) 每到一拍就从上一个姿态平滑运动到下一个姿态。
+
+    存储格式与连续轨迹不同：
+      {'name','type':'keyframe','n_keyframes','has_eef',
+       'keyframes':[{'joints':[6],'eef':[...]}, ...]}
+    """
+    os.makedirs(TRAJ_DIR, exist_ok=True)
+    path = traj_path(args.name)
+    if os.path.exists(path) and not args.force:
+        print(f'轨迹 {path} 已存在，用 --force 覆盖，或换个 --name')
+        sys.exit(1)
+
+    keyframes = []
+    with AIRBOTPlay(url=args.url, port=args.port) as robot:
+        print('\n\x1b[1;33m即将进入重力补偿(拖动示教)模式。\x1b[0m')
+        print('进入后机械臂可自由拖动，请托住机械臂以防下坠。')
+        input('\x1b[1;35m按回车进入拖动模式...\x1b[0m')
+
+        robot.switch_mode(RobotMode.GRAVITY_COMP)
+        print('\n\x1b[1;32m已进入拖动模式（关键帧录制）。\x1b[0m')
+        print('把机械臂摆到一个姿态 -> 回车记录该姿态为"一拍"。')
+        print('输入 u + 回车 撤销上一个关键帧；输入 q + 回车（或 Ctrl+C）结束。')
+
+        try:
+            while True:
+                cmd = input(f'\x1b[1;35m[已记录 {len(keyframes)} 个] '
+                            f'摆好姿态后回车记录(u=撤销, q=结束): \x1b[0m').strip().lower()
+                if cmd == 'q':
+                    break
+                if cmd == 'u':
+                    if keyframes:
+                        keyframes.pop()
+                        print(f'  已撤销，现有 {len(keyframes)} 个关键帧')
+                    else:
+                        print('  没有可撤销的关键帧')
+                    continue
+                joints = robot.get_joint_pos()
+                eef = robot.get_eef_pos()
+                if joints is None:
+                    print('  读取关节失败，重试...')
+                    continue
+                keyframes.append({
+                    'joints': list(joints),
+                    'eef': list(eef) if eef else [],
+                })
+                print(f'  \x1b[1;32m✓ 记录关键帧 #{len(keyframes)-1}\x1b[0m '
+                      f'joints={[round(j,3) for j in joints]}')
+        except KeyboardInterrupt:
+            print('\n结束录制。')
+        finally:
+            robot.switch_mode(RobotMode.PLANNING_POS)
+
+    if len(keyframes) < 2:
+        print(f'只记录到 {len(keyframes)} 个关键帧，至少需要 2 个才有意义，未保存。')
+        sys.exit(1)
+
+    meta = {
+        'name': args.name,
+        'type': 'keyframe',
+        'n_keyframes': len(keyframes),
+        'has_eef': bool(keyframes[0]['eef']),
+        'keyframes': keyframes,
+    }
+    with open(path, 'w') as f:
+        json.dump(meta, f)
+    print(f'已保存 {len(keyframes)} 个关键帧到 {path}')
+
+
 # ----------------------------------------------------------------------------- 重放
 def do_replay(args):
     path = traj_path(args.name)
@@ -123,6 +196,12 @@ def do_replay(args):
 
     with open(path) as f:
         meta = json.load(f)
+
+    # 关键帧轨迹：逐个平滑移动到每个定格姿态
+    if meta.get('type') == 'keyframe':
+        do_replay_keyframe(args, meta)
+        return
+
     frames = meta['frames']
     if not frames:
         print('轨迹为空'); sys.exit(1)
@@ -177,8 +256,35 @@ def do_replay(args):
     print('重放完成。')
 
 
-# ----------------------------------------------------------------------------- 列表
-def do_list(args):
+# ----------------------------------------------------------------------------- 关键帧重放
+def do_replay_keyframe(args, meta):
+    keyframes = meta['keyframes']
+    print(f'关键帧轨迹 {args.name}: {len(keyframes)} 个姿态, '
+          f'含夹爪={meta["has_eef"]}, 每姿态停留={args.hold}s, 循环={args.loops}')
+
+    with AIRBOTPlay(url=args.url, port=args.port) as robot:
+        print('\n\x1b[1;33m即将逐个移动到每个关键帧姿态，请确认机械臂周围无障碍、无人！\x1b[0m')
+        input('\x1b[1;35m按回车开始，或 Ctrl+C 取消...\x1b[0m')
+
+        robot.set_speed_profile(SpeedProfile.SLOW if args.speed <= 0.5 else SpeedProfile.DEFAULT)
+        robot.switch_mode(RobotMode.PLANNING_POS)
+        try:
+            for loop in range(args.loops):
+                if args.loops > 1:
+                    print(f'\n--- 第 {loop+1}/{args.loops} 次 ---')
+                for i, kf in enumerate(keyframes):
+                    print(f'\r移动到关键帧 {i+1}/{len(keyframes)}', end='', flush=True)
+                    robot.move_to_joint_pos(kf['joints'], blocking=True)
+                    if meta['has_eef'] and kf['eef']:
+                        robot.move_eef_pos(kf['eef'], blocking=True)
+                    time.sleep(args.hold)
+                print()
+        except KeyboardInterrupt:
+            print('\n重放中断。')
+        finally:
+            robot.switch_mode(RobotMode.PLANNING_POS)
+            robot.set_speed_profile(SpeedProfile.DEFAULT)
+    print('重放完成。')
     if not os.path.isdir(TRAJ_DIR):
         print(f'尚无轨迹目录 {TRAJ_DIR}')
         return
@@ -191,9 +297,13 @@ def do_list(args):
         try:
             with open(os.path.join(TRAJ_DIR, fn)) as f:
                 m = json.load(f)
-            print(f'  {m["name"]:<16} {m["n_frames"]:>5}帧  '
-                  f'{m["duration"]:>6.1f}s  {m["rate"]}Hz  '
-                  f'夹爪={"有" if m["has_eef"] else "无"}')
+            if m.get('type') == 'keyframe':
+                print(f'  {m["name"]:<16} {m["n_keyframes"]:>5}关键帧  '
+                      f'[关键帧]  夹爪={"有" if m["has_eef"] else "无"}')
+            else:
+                print(f'  {m["name"]:<16} {m["n_frames"]:>5}帧  '
+                      f'{m["duration"]:>6.1f}s  {m["rate"]}Hz  '
+                      f'夹爪={"有" if m["has_eef"] else "无"}')
         except Exception:
             print(f'  {fn} (无法读取)')
 
@@ -206,22 +316,31 @@ def main():
     common.add_argument('--url', default='localhost')
     common.add_argument('--port', type=int, default=50000)
 
-    pr = sub.add_parser('record', parents=[common], help='拖动示教录制')
+    pr = sub.add_parser('record', parents=[common], help='拖动示教录制(连续轨迹)')
     pr.add_argument('--name', required=True, help='轨迹名')
     pr.add_argument('--rate', type=int, default=10, help='采样频率Hz(默认10)')
     pr.add_argument('--force', action='store_true', help='覆盖同名轨迹')
 
-    pl = sub.add_parser('replay', parents=[common], help='重放轨迹')
+    kf = sub.add_parser('keyframe', parents=[common],
+                        help='关键帧录制：一拍一个定格姿态(推荐用于跟音乐节拍)')
+    kf.add_argument('--name', required=True, help='轨迹名')
+    kf.add_argument('--force', action='store_true', help='覆盖同名轨迹')
+
+    pl = sub.add_parser('replay', parents=[common], help='重放轨迹(连续/关键帧均可)')
     pl.add_argument('--name', required=True, help='轨迹名')
     pl.add_argument('--loops', type=int, default=1, help='重放次数')
     pl.add_argument('--speed', type=float, default=1.0,
                     help='重放速度倍率，<1 更慢更安全(默认1.0)')
+    pl.add_argument('--hold', type=float, default=0.5,
+                    help='关键帧轨迹每个姿态停留秒数(默认0.5，仅关键帧类型有效)')
 
     sub.add_parser('list', parents=[common], help='列出轨迹')
 
     args = p.parse_args()
     if args.cmd == 'record':
         do_record(args)
+    elif args.cmd == 'keyframe':
+        do_keyframe(args)
     elif args.cmd == 'replay':
         do_replay(args)
     elif args.cmd == 'list':
