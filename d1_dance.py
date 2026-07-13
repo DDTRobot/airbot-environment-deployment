@@ -31,6 +31,10 @@ d1_dance.py —— 向 D1 机器人发布 UserCommand，让它进入 rl_3 模式
 
   # 左右摇摆（横滚）+ 前后点头（俯仰）组合
   python3 d1_dance.py --sway-roll 8 --sway-pitch 6 --sway-freq 0.6
+
+  # 下蹲动作：一直 transform_up，每 1 秒插入一次 transform_down 后立即恢复
+  python3 d1_dance.py --dip
+  python3 d1_dance.py --dip --dip-interval 0.8   # 下蹲更频繁
 """
 
 import argparse
@@ -56,7 +60,8 @@ def euler_to_quaternion(roll, pitch, yaw):
 
 class D1CommandPublisher(Node):
     def __init__(self, namespace='d15019978', fsm_mode='rl_3', rate=20.0, once=False,
-                 sway_roll=0.0, sway_pitch=0.0, sway_yaw=0.0, sway_freq=0.5):
+                 sway_roll=0.0, sway_pitch=0.0, sway_yaw=0.0, sway_freq=0.5,
+                 dip=False, dip_interval=1.0):
         super().__init__('d1_dance_publisher')
 
         self.namespace = namespace
@@ -70,13 +75,25 @@ class D1CommandPublisher(Node):
         self.sway_freq = sway_freq
         self.sway_on = (sway_roll or sway_pitch or sway_yaw) and sway_freq > 0
 
+        # 下蹲(dip)动作：平时发 transform_up，每隔 dip_interval 秒插入
+        # 一次 transform_down（单次发布）后立即切回 transform_up
+        self.dip = dip
+        self.dip_interval = max(0.1, dip_interval)
+        self._dip_count = 0  # 已经触发的下蹲次数
+
         # 摆动相位计时基准
         self._t0 = self.get_clock().now()
 
         topic = self.build_topic_name('command/user_command')
         self.pub = self.create_publisher(UserCommand, topic, 10)
         self.get_logger().info(f'发布话题: {topic}')
-        self.get_logger().info(f'目标模式: fsm_mode="{fsm_mode}"')
+        if self.dip:
+            self.fsm_mode = 'transform_up'
+            self.get_logger().info(
+                f'下蹲模式: 常态 transform_up，每 {self.dip_interval:.1f}s '
+                f'插入一次 transform_down 后立即恢复')
+        else:
+            self.get_logger().info(f'目标模式: fsm_mode="{self.fsm_mode}"')
         if self.sway_on:
             self.get_logger().info(
                 f'姿态摆动: roll±{sway_roll}° pitch±{sway_pitch}° yaw±{sway_yaw}° '
@@ -102,11 +119,11 @@ class D1CommandPublisher(Node):
         return (self.get_clock().now() - self._t0).nanoseconds * 1e-9
 
     # ---- 构造消息 ----
-    def make_msg(self):
+    def make_msg(self, fsm_override=None):
         msg = UserCommand()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'base_link'
-        msg.fsm_mode = self.fsm_mode
+        msg.fsm_mode = fsm_override if fsm_override is not None else self.fsm_mode
 
         if self.sway_on:
             # 正弦摆动：每个轴按 sin(2πft) 摆动到设定幅度
@@ -127,6 +144,18 @@ class D1CommandPublisher(Node):
         return msg
 
     def _publish(self):
+        if self.dip:
+            # 到达下一个整数倍 dip_interval 时刻 -> 插入一次 transform_down
+            due = int(self._elapsed() / self.dip_interval)
+            if due > self._dip_count:
+                self._dip_count = due
+                self.pub.publish(self.make_msg(fsm_override='transform_down'))
+                self.get_logger().info(
+                    f'[下蹲 #{self._dip_count}] 发布一次 transform_down，随即恢复 transform_up')
+                return
+            # 平时持续发 transform_up
+            self.pub.publish(self.make_msg(fsm_override='transform_up'))
+            return
         self.pub.publish(self.make_msg())
 
     def _publish_once(self):
@@ -154,13 +183,19 @@ def main():
                         help='机身偏航(左右转头)摆动幅度，单位度 (默认0=不摆)')
     parser.add_argument('--sway-freq', type=float, default=0.5,
                         help='姿态摆动频率 Hz (默认0.5，即2秒摆一个来回)')
+    parser.add_argument('--dip', action='store_true',
+                        help='下蹲动作：常态发 transform_up，每隔 --dip-interval 秒'
+                             '插入一次 transform_down 后立即恢复(会忽略 --fsm)')
+    parser.add_argument('--dip-interval', type=float, default=1.0,
+                        help='下蹲间隔秒数 (默认1.0，即每秒下蹲一次)')
     args = parser.parse_args()
 
     rclpy.init(args=sys.argv)
     node = D1CommandPublisher(
         namespace=args.namespace, fsm_mode=args.fsm, rate=args.rate, once=args.once,
         sway_roll=args.sway_roll, sway_pitch=args.sway_pitch,
-        sway_yaw=args.sway_yaw, sway_freq=args.sway_freq)
+        sway_yaw=args.sway_yaw, sway_freq=args.sway_freq,
+        dip=args.dip, dip_interval=args.dip_interval)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, SystemExit):
