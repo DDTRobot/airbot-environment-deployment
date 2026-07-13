@@ -35,6 +35,14 @@ d1_dance.py —— 向 D1 机器人发布 UserCommand，让它进入 rl_3 模式
   # 下蹲动作：一直 transform_up，每 1 秒插入一次 transform_down 后立即恢复
   python3 d1_dance.py --dip
   python3 d1_dance.py --dip --dip-interval 0.8   # 下蹲更频繁
+
+  # loco 舞步：进入 loco，循环 前进→后退→左移→右移，每个动作 1 秒
+  python3 d1_dance.py --loco-dance
+  python3 d1_dance.py --loco-dance --loco-speed 0.4 --loco-step 1.0
+
+  # loco 只左移右移 / 只前进后退
+  python3 d1_dance.py --loco-dance --loco-moves lr
+  python3 d1_dance.py --loco-dance --loco-moves fb
 """
 
 import argparse
@@ -61,7 +69,8 @@ def euler_to_quaternion(roll, pitch, yaw):
 class D1CommandPublisher(Node):
     def __init__(self, namespace='d15019978', fsm_mode='rl_3', rate=20.0, once=False,
                  sway_roll=0.0, sway_pitch=0.0, sway_yaw=0.0, sway_freq=0.5,
-                 dip=False, dip_interval=1.0):
+                 dip=False, dip_interval=1.0,
+                 loco_dance=False, loco_speed=0.3, loco_step=1.0, loco_moves='all'):
         super().__init__('d1_dance_publisher')
 
         self.namespace = namespace
@@ -81,13 +90,40 @@ class D1CommandPublisher(Node):
         self.dip_interval = max(0.1, dip_interval)
         self._dip_count = 0  # 已经触发的下蹲次数
 
+        # loco 舞步：fsm=loco，按选定动作 每 loco_step 秒循环
+        # linear.x 前后(正=前)，linear.y 左右(正=左)
+        self.loco_dance = loco_dance
+        self.loco_speed = loco_speed
+        self.loco_step = max(0.1, loco_step)
+        all_moves = {
+            '前进': (loco_speed, 0.0),
+            '后退': (-loco_speed, 0.0),
+            '左移': (0.0, loco_speed),
+            '右移': (0.0, -loco_speed),
+        }
+        # loco_moves: 'all'=四方向; 'lr'=只左右; 'fb'=只前后
+        if loco_moves == 'lr':
+            order = ['左移', '右移']
+        elif loco_moves == 'fb':
+            order = ['前进', '后退']
+        else:
+            order = ['前进', '后退', '左移', '右移']
+        self._loco_seq = [(n, all_moves[n]) for n in order]
+        self._loco_idx = -1  # 当前动作序号，用于变更时打印日志
+
         # 摆动相位计时基准
         self._t0 = self.get_clock().now()
 
         topic = self.build_topic_name('command/user_command')
         self.pub = self.create_publisher(UserCommand, topic, 10)
         self.get_logger().info(f'发布话题: {topic}')
-        if self.dip:
+        if self.loco_dance:
+            self.fsm_mode = 'loco'
+            seq_names = '→'.join(n for n, _ in self._loco_seq)
+            self.get_logger().info(
+                f'loco 舞步: {seq_names} 循环，每步 {self.loco_step:.1f}s，'
+                f'速度 {self.loco_speed} m/s')
+        elif self.dip:
             self.fsm_mode = 'transform_up'
             self.get_logger().info(
                 f'下蹲模式: 常态 transform_up，每 {self.dip_interval:.1f}s '
@@ -119,7 +155,7 @@ class D1CommandPublisher(Node):
         return (self.get_clock().now() - self._t0).nanoseconds * 1e-9
 
     # ---- 构造消息 ----
-    def make_msg(self, fsm_override=None):
+    def make_msg(self, fsm_override=None, twist_xy=None):
         msg = UserCommand()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'base_link'
@@ -140,10 +176,24 @@ class D1CommandPublisher(Node):
         else:
             # 不摆动：单位四元数，保持默认机身姿态
             msg.pose.orientation.w = 1.0
-        # twist: 全 0，跳舞时底盘不额外移动
+
+        # twist: loco 舞步时设置底盘速度 (x=前后, y=左右)，否则全 0
+        if twist_xy is not None:
+            msg.twist.linear.x = float(twist_xy[0])
+            msg.twist.linear.y = float(twist_xy[1])
         return msg
 
     def _publish(self):
+        if self.loco_dance:
+            # 按经过的时间落在哪个 loco_step 区间，循环选取动作
+            step = int(self._elapsed() / self.loco_step) % len(self._loco_seq)
+            name, xy = self._loco_seq[step]
+            if step != self._loco_idx:
+                self._loco_idx = step
+                self.get_logger().info(
+                    f'[loco] {name}  linear=(x={xy[0]:.2f}, y={xy[1]:.2f})')
+            self.pub.publish(self.make_msg(fsm_override='loco', twist_xy=xy))
+            return
         if self.dip:
             # 到达下一个整数倍 dip_interval 时刻 -> 插入一次 transform_down
             due = int(self._elapsed() / self.dip_interval)
@@ -188,6 +238,14 @@ def main():
                              '插入一次 transform_down 后立即恢复(会忽略 --fsm)')
     parser.add_argument('--dip-interval', type=float, default=1.0,
                         help='下蹲间隔秒数 (默认1.0，即每秒下蹲一次)')
+    parser.add_argument('--loco-dance', action='store_true',
+                        help='loco 舞步：fsm=loco，循环 前进→后退→左移→右移(会忽略 --fsm)')
+    parser.add_argument('--loco-speed', type=float, default=0.3,
+                        help='loco 舞步移动速度 m/s (默认0.3)')
+    parser.add_argument('--loco-step', type=float, default=1.0,
+                        help='loco 舞步每个动作持续秒数 (默认1.0)')
+    parser.add_argument('--loco-moves', choices=['all', 'lr', 'fb'], default='all',
+                        help='loco 舞步动作集: all=前后左右, lr=只左移右移, fb=只前进后退 (默认all)')
     args = parser.parse_args()
 
     rclpy.init(args=sys.argv)
@@ -195,7 +253,9 @@ def main():
         namespace=args.namespace, fsm_mode=args.fsm, rate=args.rate, once=args.once,
         sway_roll=args.sway_roll, sway_pitch=args.sway_pitch,
         sway_yaw=args.sway_yaw, sway_freq=args.sway_freq,
-        dip=args.dip, dip_interval=args.dip_interval)
+        dip=args.dip, dip_interval=args.dip_interval,
+        loco_dance=args.loco_dance, loco_speed=args.loco_speed,
+        loco_step=args.loco_step, loco_moves=args.loco_moves)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, SystemExit):
