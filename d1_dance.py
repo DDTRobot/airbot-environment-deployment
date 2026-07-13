@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""
+d1_dance.py —— 向 D1 机器人发布 UserCommand，让它进入 rl_3 模式跳舞
+
+话题:  /<namespace>/command/user_command
+类型:  ddt_msgs/msg/UserCommand
+        std_msgs/Header      header
+        string               fsm_mode   # transform_up/down, loco, joint_pd, car, rl_1/2/3
+        geometry_msgs/Pose   pose       # 机身姿态
+        geometry_msgs/Twist  twist      # 底盘速度
+
+用法:
+  # 让机器人进入 rl_3 跳舞（默认按 20Hz 持续发布，Ctrl+C 停止）
+  python3 d1_dance.py
+
+  # 指定 namespace（默认 d15019978）
+  python3 d1_dance.py --namespace d15019978
+
+  # 只发一次
+  python3 d1_dance.py --once
+
+  # 切换到其他 fsm 模式
+  python3 d1_dance.py --fsm loco
+  python3 d1_dance.py --fsm rl_2
+
+  # 调整发布频率
+  python3 d1_dance.py --rate 50
+
+  # 让机身姿态摆动（正弦）：绕俯仰轴 ±10°、0.5Hz
+  python3 d1_dance.py --sway-pitch 10 --sway-freq 0.5
+
+  # 左右摇摆（横滚）+ 前后点头（俯仰）组合
+  python3 d1_dance.py --sway-roll 8 --sway-pitch 6 --sway-freq 0.6
+"""
+
+import argparse
+import math
+import sys
+
+import rclpy
+from rclpy.node import Node
+from ddt_msgs.msg import UserCommand
+
+
+def euler_to_quaternion(roll, pitch, yaw):
+    """roll/pitch/yaw(弧度) -> 四元数 (x, y, z, w)。"""
+    cr, sr = math.cos(roll * 0.5), math.sin(roll * 0.5)
+    cp, sp = math.cos(pitch * 0.5), math.sin(pitch * 0.5)
+    cy, sy = math.cos(yaw * 0.5), math.sin(yaw * 0.5)
+    x = sr * cp * cy - cr * sp * sy
+    y = cr * sp * cy + sr * cp * sy
+    z = cr * cp * sy - sr * sp * cy
+    w = cr * cp * cy + sr * sp * sy
+    return x, y, z, w
+
+
+class D1CommandPublisher(Node):
+    def __init__(self, namespace='d15019978', fsm_mode='rl_3', rate=20.0, once=False,
+                 sway_roll=0.0, sway_pitch=0.0, sway_yaw=0.0, sway_freq=0.5):
+        super().__init__('d1_dance_publisher')
+
+        self.namespace = namespace
+        self.fsm_mode = fsm_mode
+        self.once = once
+
+        # 摆动参数（角度转弧度）
+        self.sway_roll = math.radians(sway_roll)
+        self.sway_pitch = math.radians(sway_pitch)
+        self.sway_yaw = math.radians(sway_yaw)
+        self.sway_freq = sway_freq
+        self.sway_on = (sway_roll or sway_pitch or sway_yaw) and sway_freq > 0
+
+        # 摆动相位计时基准
+        self._t0 = self.get_clock().now()
+
+        topic = self.build_topic_name('command/user_command')
+        self.pub = self.create_publisher(UserCommand, topic, 10)
+        self.get_logger().info(f'发布话题: {topic}')
+        self.get_logger().info(f'目标模式: fsm_mode="{fsm_mode}"')
+        if self.sway_on:
+            self.get_logger().info(
+                f'姿态摆动: roll±{sway_roll}° pitch±{sway_pitch}° yaw±{sway_yaw}° '
+                f'@ {sway_freq}Hz')
+
+        if once:
+            # 稍等片刻确保发布者与订阅者完成匹配，再发一次
+            self._sent = False
+            self.timer = self.create_timer(0.5, self._publish_once)
+        else:
+            period = 1.0 / max(1.0, rate)
+            self.timer = self.create_timer(period, self._publish)
+            self.get_logger().info(f'持续发布中（{rate:.0f}Hz），按 Ctrl+C 停止...')
+
+    def build_topic_name(self, topic_name):
+        if not self.namespace or self.namespace == '/':
+            return topic_name
+        ns = self.namespace.strip('/')
+        return f'/{ns}/{topic_name}'
+
+    def _elapsed(self):
+        """自启动以来的秒数。"""
+        return (self.get_clock().now() - self._t0).nanoseconds * 1e-9
+
+    # ---- 构造消息 ----
+    def make_msg(self):
+        msg = UserCommand()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'base_link'
+        msg.fsm_mode = self.fsm_mode
+
+        if self.sway_on:
+            # 正弦摆动：每个轴按 sin(2πft) 摆动到设定幅度
+            phase = 2.0 * math.pi * self.sway_freq * self._elapsed()
+            s = math.sin(phase)
+            roll = self.sway_roll * s
+            pitch = self.sway_pitch * s
+            yaw = self.sway_yaw * s
+            x, y, z, w = euler_to_quaternion(roll, pitch, yaw)
+            msg.pose.orientation.x = x
+            msg.pose.orientation.y = y
+            msg.pose.orientation.z = z
+            msg.pose.orientation.w = w
+        else:
+            # 不摆动：单位四元数，保持默认机身姿态
+            msg.pose.orientation.w = 1.0
+        # twist: 全 0，跳舞时底盘不额外移动
+        return msg
+
+    def _publish(self):
+        self.pub.publish(self.make_msg())
+
+    def _publish_once(self):
+        if self._sent:
+            return
+        self.pub.publish(self.make_msg())
+        self._sent = True
+        self.get_logger().info('已发布一次 UserCommand，退出。')
+        # 让 spin 循环结束
+        raise SystemExit
+
+
+def main():
+    parser = argparse.ArgumentParser(description='向 D1 发布 UserCommand（默认让其 rl_3 跳舞）')
+    parser.add_argument('--namespace', default='d15019978', help='ROS 命名空间 (默认 d15019978)')
+    parser.add_argument('--fsm', default='rl_3',
+                        help='fsm_mode 模式名 (默认 rl_3；可选 transform_up/down, loco, joint_pd, car, rl_1/2/3)')
+    parser.add_argument('--rate', type=float, default=20.0, help='持续发布频率 Hz (默认 20)')
+    parser.add_argument('--once', action='store_true', help='只发布一次后退出')
+    parser.add_argument('--sway-roll', type=float, default=0.0,
+                        help='机身横滚(左右摇摆)摆动幅度，单位度 (默认0=不摆)')
+    parser.add_argument('--sway-pitch', type=float, default=0.0,
+                        help='机身俯仰(前后点头)摆动幅度，单位度 (默认0=不摆)')
+    parser.add_argument('--sway-yaw', type=float, default=0.0,
+                        help='机身偏航(左右转头)摆动幅度，单位度 (默认0=不摆)')
+    parser.add_argument('--sway-freq', type=float, default=0.5,
+                        help='姿态摆动频率 Hz (默认0.5，即2秒摆一个来回)')
+    args = parser.parse_args()
+
+    rclpy.init(args=sys.argv)
+    node = D1CommandPublisher(
+        namespace=args.namespace, fsm_mode=args.fsm, rate=args.rate, once=args.once,
+        sway_roll=args.sway_roll, sway_pitch=args.sway_pitch,
+        sway_yaw=args.sway_yaw, sway_freq=args.sway_freq)
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    print('已退出。')
+
+
+if __name__ == '__main__':
+    main()
