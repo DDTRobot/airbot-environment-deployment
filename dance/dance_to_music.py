@@ -30,6 +30,12 @@ dance_to_music.py —— 从录制轨迹里自动切出"动作段"，按音乐�
 
   # 调整"动/静"切分的灵敏度
   python3 dance_to_music.py preview --music song.mp3 --name pick1 --speed-thresh 0.08
+
+  # 机械臂 + D1 一起随节拍跳（共享同一音乐时钟）
+  python3 dance_to_music.py play --music song.mp3 --name dance1 --who both
+
+  # 只让 D1 跟节拍跳（不连机械臂，无需 --name）
+  python3 dance_to_music.py play --music song.mp3 --who d1
 """
 
 import argparse
@@ -144,9 +150,76 @@ def get_move_segments(segments):
     return [s for s in segments if s['type'] == 'move' and s['duration'] > 0]
 
 
+# ----------------------------------------------------------------------------- D1 联动
+def _beat_period(beat_times):
+    """由节拍时间点估计单拍时长(秒)。"""
+    if beat_times is None or len(beat_times) < 2:
+        return 0.5
+    diffs = np.diff(np.asarray(beat_times, dtype=float))
+    diffs = diffs[diffs > 0]
+    return float(np.median(diffs)) if len(diffs) else 0.5
+
+
+def make_d1_dancer(args, beat_times):
+    """按 --who 决定是否创建 D1 舞者；返回 D1Dancer 实例或 None。"""
+    if getattr(args, 'who', 'arm') not in ('d1', 'both'):
+        return None
+    try:
+        from d1_dancer import D1Dancer
+    except ImportError as e:
+        print(f'\x1b[1;31m[D1] 无法导入 d1_dancer（需要 ROS2/rclpy/ddt_msgs）: {e}\x1b[0m')
+        print('     将只运行机械臂部分。')
+        return None
+    bp = _beat_period(beat_times)
+    return D1Dancer(
+        namespace=args.d1_namespace, beat_period=bp, rate=args.d1_rate,
+        loco_dur=args.d1_loco_dur, sway_dur=args.d1_sway_dur,
+        dip_interval=args.d1_dip_interval, dip_count=args.d1_dip_count,
+        loco_speed=args.d1_loco_speed)
+
+
+def do_play_d1_only(args, beat_times, duration):
+    """仅 D1 跟节拍跳舞，不连接机械臂。"""
+    dancer = make_d1_dancer(args, beat_times)
+    if dancer is None:
+        print('D1 舞者不可用，退出。')
+        return
+    print('\n\x1b[1;33m即将让 D1 随节拍跳舞，请确认 D1 周围留足空间、无人靠近！\x1b[0m')
+    input('\x1b[1;35m按回车开始，或 Ctrl+C 取消...\x1b[0m')
+    player_proc = None if args.no_audio else _try_play_audio(args.music)
+    try:
+        t0 = time.time()
+        dancer.start(t0=t0)
+        while (time.time() - t0) < duration:
+            time.sleep(0.1)
+        print(f'\n[音乐结束 {duration:.1f}s] 停止。')
+    except KeyboardInterrupt:
+        print('\nD1 中断。')
+    finally:
+        dancer.stop()
+        if player_proc is not None:
+            player_proc.terminate()
+
+
 # ----------------------------------------------------------------------------- preview
 def do_preview(args):
     beat_times, duration, tempo = analyze_beats(args.music)
+
+    # 仅 D1：没有轨迹可分析，打印编舞循环概览
+    if getattr(args, 'who', 'arm') == 'd1' or not args.name:
+        bp = _beat_period(beat_times)
+        loco = getattr(args, 'd1_loco_dur', 8.0)
+        sway = getattr(args, 'd1_sway_dur', 8.0)
+        dip_iv = getattr(args, 'd1_dip_interval', 5.0)
+        dip_n = getattr(args, 'd1_dip_count', 2)
+        cycle = loco + sway + dip_iv * dip_n
+        print(f'\n[D1 编舞预览] 单拍≈{bp:.2f}s')
+        print(f'  阶段1 平移舞步 {loco:.0f}s -> 阶段2 机身摆动 {sway:.0f}s '
+              f'-> 阶段3 蹲下 {dip_n}次/{dip_iv*dip_n:.0f}s，一轮 {cycle:.0f}s，循环')
+        print(f'  歌曲 {duration:.0f}s 约可循环 {duration/cycle:.1f} 轮')
+        print('（纯预览，不会连接机械臂或发布 D1 指令）')
+        return
+
     meta = load_traj(args.name)
 
     # 关键帧轨迹：每拍一个定格姿态
@@ -227,6 +300,12 @@ def do_play_dry_run(args, moves, triggers):
 # ----------------------------------------------------------------------------- play
 def do_play(args):
     beat_times, duration, tempo = analyze_beats(args.music)
+
+    # 仅 D1：不加载轨迹、不连机械臂
+    if getattr(args, 'who', 'arm') == 'd1':
+        do_play_d1_only(args, beat_times, duration)
+        return
+
     meta = load_traj(args.name)
 
     # 关键帧轨迹：每拍平滑运动到下一个定格姿态
@@ -279,10 +358,13 @@ def do_play(args):
         last_eef = moves[0]['frames'][0]['eef']
         early = args.early_trigger_ms / 1000.0  # 提前触发秒数
 
+        d1 = make_d1_dancer(args, beat_times)  # who==both 时非 None
         try:
             print('\n[等待 1 秒以同步播放器启动延迟...]')
             # time.sleep(1.5)
             t_audio_start = time.time()
+            if d1 is not None:
+                d1.start(t0=t_audio_start)
 
             beat_i = 0          # 当前节拍索引
             trigger_count = 0   # 已触发动作段计数
@@ -352,6 +434,8 @@ def do_play(args):
         except KeyboardInterrupt:
             print('\n中断。')
         finally:
+            if d1 is not None:
+                d1.stop()
             robot.switch_mode(RobotMode.PLANNING_POS)
             robot.set_speed_profile(SpeedProfile.DEFAULT)
             if player_proc is not None:
@@ -412,9 +496,12 @@ def do_play_keyframe(args, meta, beat_times, duration):
         cur_joints = list(kfs[0]['joints'])
         cur_eef = list(kfs[0]['eef']) if (has_eef and kfs[0]['eef']) else None
 
+        d1 = make_d1_dancer(args, beat_times)  # who==both 时非 None
         trigger_count = 0
         try:
             t_audio_start = time.time()
+            if d1 is not None:
+                d1.start(t0=t_audio_start)
             for beat_i, beat_t in enumerate(triggers):
                 trigger_t = beat_t - early
                 if (time.time() - t_audio_start) >= duration:
@@ -478,6 +565,8 @@ def do_play_keyframe(args, meta, beat_times, duration):
         except KeyboardInterrupt:
             print('\n中断。')
         finally:
+            if d1 is not None:
+                d1.stop()
             robot.switch_mode(RobotMode.PLANNING_POS)
             robot.set_speed_profile(SpeedProfile.DEFAULT)
             if player_proc is not None:
@@ -518,7 +607,8 @@ def main():
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--music', required=True, help='mp3/wav 文件路径')
-    common.add_argument('--name', required=True, help='已录制的轨迹名')
+    common.add_argument('--name', default=None,
+                        help='已录制的轨迹名（--who d1 时可省略）')
     common.add_argument('--speed-thresh', type=float, default=0.05,
                         help='动/静切分的角速度阈值 rad/s (默认0.05)')
     common.add_argument('--min-move-duration', type=float, default=0.15,
@@ -552,10 +642,28 @@ def main():
                     help='关键帧自动调速：目标关节角速度 rad/s。>0 时按姿态间距离'
                          '自动定速(远的多花时间、近的快走完)，0=关闭改用固定 --move-ratio')
 
+    # --- 联动 D1：机械臂+D1 一起随节拍动 ---
+    pl.add_argument('--who', choices=['arm', 'd1', 'both'], default='arm',
+                    help='谁跳舞: arm=只机械臂(默认), d1=只D1, both=两者一起(共享节拍时钟)')
+    pl.add_argument('--d1-namespace', default='d15019978', help='D1 的 ROS 命名空间')
+    pl.add_argument('--d1-rate', type=float, default=20.0, help='D1 指令发布频率 Hz')
+    pl.add_argument('--d1-loco-dur', type=float, default=8.0,
+                    help='D1 编舞：平移舞步阶段时长(秒)')
+    pl.add_argument('--d1-sway-dur', type=float, default=8.0,
+                    help='D1 编舞：机身摆动阶段时长(秒)')
+    pl.add_argument('--d1-dip-interval', type=float, default=5.0,
+                    help='D1 编舞：蹲下间隔(秒，默认5s一蹲)')
+    pl.add_argument('--d1-dip-count', type=int, default=2,
+                    help='D1 编舞：每轮蹲几次(默认2次，即蹲阶段共10s)')
+    pl.add_argument('--d1-loco-speed', type=float, default=0.3,
+                    help='D1 平移舞步速度 m/s')
+
     args = p.parse_args()
     if args.cmd == 'preview':
         do_preview(args)
     elif args.cmd == 'play':
+        if args.who != 'd1' and not args.name:
+            p.error('--name 是必填的（除非 --who d1 只让 D1 跳舞）')
         do_play(args)
 
 
