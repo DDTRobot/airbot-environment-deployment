@@ -41,7 +41,8 @@ import time
 
 from airbot_py.arm import AIRBOTPlay, RobotMode, SpeedProfile
 
-TRAJ_DIR = os.path.expanduser('~/airbot_trajectories')
+TRAJ_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        'airbot_trajectories')
 
 
 def traj_path(name):

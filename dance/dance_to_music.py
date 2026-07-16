@@ -46,7 +46,8 @@ import time
 
 import numpy as np
 
-TRAJ_DIR = os.path.expanduser('~/airbot_trajectories')
+TRAJ_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        'airbot_trajectories')
 
 
 def traj_path(name):
@@ -211,7 +212,7 @@ def do_preview(args):
         loco = getattr(args, 'd1_loco_dur', 8.0)
         sway = getattr(args, 'd1_sway_dur', 8.0)
         dip_iv = getattr(args, 'd1_dip_interval', 5.0)
-        dip_n = getattr(args, 'd1_dip_count', 2)
+        dip_n = getattr(args, 'd1_dip_count', 1)
         cycle = loco + sway + dip_iv * dip_n
         print(f'\n[D1 编舞预览] 单拍≈{bp:.2f}s')
         print(f'  阶段1 平移舞步 {loco:.0f}s -> 阶段2 机身摆动 {sway:.0f}s '
@@ -653,7 +654,7 @@ def main():
                     help='D1 编舞：机身摆动阶段时长(秒)')
     pl.add_argument('--d1-dip-interval', type=float, default=5.0,
                     help='D1 编舞：蹲下间隔(秒，默认5s一蹲)')
-    pl.add_argument('--d1-dip-count', type=int, default=2,
+    pl.add_argument('--d1-dip-count', type=int, default=1,
                     help='D1 编舞：每轮蹲几次(默认2次，即蹲阶段共10s)')
     pl.add_argument('--d1-loco-speed', type=float, default=0.3,
                     help='D1 平移舞步速度 m/s')
