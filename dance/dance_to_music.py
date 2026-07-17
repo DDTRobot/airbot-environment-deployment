@@ -176,7 +176,7 @@ def make_d1_dancer(args, beat_times):
         namespace=args.d1_namespace, beat_period=bp, rate=args.d1_rate,
         loco_dur=args.d1_loco_dur, sway_dur=args.d1_sway_dur,
         dip_interval=args.d1_dip_interval, dip_count=args.d1_dip_count,
-        loco_speed=args.d1_loco_speed)
+        loco_speed=args.d1_loco_speed, beat_times=beat_times)
 
 
 def do_play_d1_only(args, beat_times, duration):
@@ -209,8 +209,8 @@ def do_preview(args):
     # 仅 D1：没有轨迹可分析，打印编舞循环概览
     if getattr(args, 'who', 'arm') == 'd1' or not args.name:
         bp = _beat_period(beat_times)
-        loco = getattr(args, 'd1_loco_dur', 8.0)
-        sway = getattr(args, 'd1_sway_dur', 8.0)
+        loco = getattr(args, 'd1_loco_dur', 16.0)
+        sway = getattr(args, 'd1_sway_dur', 16.0)
         dip_iv = getattr(args, 'd1_dip_interval', 5.0)
         dip_n = getattr(args, 'd1_dip_count', 1)
         cycle = loco + sway + dip_iv * dip_n
@@ -648,9 +648,9 @@ def main():
                     help='谁跳舞: arm=只机械臂(默认), d1=只D1, both=两者一起(共享节拍时钟)')
     pl.add_argument('--d1-namespace', default='d15019978', help='D1 的 ROS 命名空间')
     pl.add_argument('--d1-rate', type=float, default=20.0, help='D1 指令发布频率 Hz')
-    pl.add_argument('--d1-loco-dur', type=float, default=8.0,
-                    help='D1 编舞：平移舞步阶段时长(秒)')
-    pl.add_argument('--d1-sway-dur', type=float, default=8.0,
+    pl.add_argument('--d1-loco-dur', type=float, default=16.0,
+                    help='D1 编舞：平移舞步阶段时长(秒，一顿一顿左右移动)')
+    pl.add_argument('--d1-sway-dur', type=float, default=16.0,
                     help='D1 编舞：机身摆动阶段时长(秒)')
     pl.add_argument('--d1-dip-interval', type=float, default=5.0,
                     help='D1 编舞：蹲下间隔(秒，默认5s一蹲)')

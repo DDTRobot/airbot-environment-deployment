@@ -70,7 +70,7 @@ class D1Dancer:
     def __init__(self, namespace='d15019978', beat_period=0.5, rate=20.0,
                  loco_dur=8.0, sway_dur=8.0, dip_interval=5.0, dip_count=1,
                  loco_speed=0.3, sway_pitch_deg=15.0, sway_yaw_deg=20.0,
-                 logger=None):
+                 beat_times=None, logger=None):
         # 允许在同一进程里安全地初始化（机械臂路径可能没 init 过）
         if not rclpy.ok():
             rclpy.init()
@@ -84,6 +84,10 @@ class D1Dancer:
         self.beat_period = beat_period if beat_period > 0 else 0.5
         self.rate = max(1.0, rate)
 
+        # 真实节拍时间点（秒，相对歌曲开始）。有它就"卡节拍"：每个节拍推进一步，
+        # 快歌节拍密→动作切得快，慢歌节拍疏→动作切得慢，自动跟节奏调速。
+        self._beats = sorted(float(b) for b in beat_times) if beat_times is not None else None
+
         self.loco_dur = max(0.0, loco_dur)
         # 摆头阶段至少要够把整个 SWAY_POSES 序列（头左右/上下/歪头各来回3次）
         # 完整跳完一周，否则排在后面的歪头会被时长掐断、轮不到。
@@ -95,6 +99,14 @@ class D1Dancer:
         self.cycle = self.loco_dur + self.sway_dur + self.dip_dur
         if self.cycle <= 0:
             self.cycle = 1.0
+
+        # 卡节拍模式：把各阶段时长换算成"节拍数"，动作在真实节拍点上切换
+        self.sway_beats = len(SWAY_POSES)                                   # 摆头每拍一姿态
+        self.loco_beats = max(1, round(self.loco_dur / self.beat_period))   # 平移每拍换向
+        self.dip_beats = max(1, round(self.dip_interval / self.beat_period))# 每几拍蹲一次
+        self.cycle_beats = self.sway_beats + self.loco_beats + self.dip_beats * self.dip_count
+        if self.cycle_beats <= 0:
+            self.cycle_beats = 1
 
         self.loco_speed = loco_speed
         self.sway_pitch = math.radians(sway_pitch_deg)
@@ -163,7 +175,66 @@ class D1Dancer:
         msg.pose.orientation.w = 1.0
         return msg
 
+    def _beat_index(self, t):
+        """已经过去多少个节拍（真实节拍点计数）。快歌节拍密→增长快，慢歌→增长慢。"""
+        beats = self._beats
+        if not beats:
+            return None
+        import bisect
+        return bisect.bisect_right(beats, t)
+
     def _make(self, t):
+        # 有真实节拍序列 -> 卡节拍推进（自动随节奏快慢调速）
+        bi = self._beat_index(t)
+        if bi is not None:
+            return self._make_by_beat(bi)
+        # 否则退回固定单拍时长的时间驱动
+        return self._make_by_time(t)
+
+    # ---- 卡节拍：按"第几个节拍"决定当前动作，随节奏快慢自动调速 ----
+    def _make_by_beat(self, beat_i):
+        cycle_num = beat_i // self.cycle_beats
+        b = beat_i % self.cycle_beats
+
+        # 阶段1：摆头（每个节拍切一个头部姿态）
+        if b < self.sway_beats:
+            if self._need_loco_activate:
+                self._need_loco_activate = False
+                return self._base_msg('loco'), '平地模式(起立后激活)'
+            label, (qx, qy, qz, qw) = SWAY_POSES[b % len(SWAY_POSES)]
+            msg = self._base_msg('rl_3')
+            msg.pose.orientation.x = qx
+            msg.pose.orientation.y = qy
+            msg.pose.orientation.z = qz
+            msg.pose.orientation.w = qw
+            return msg, f'摆头-{label}'
+
+        # 阶段2：机身平移（一顿一顿：一个节拍移动、下一个节拍停住）
+        if b < self.sway_beats + self.loco_beats:
+            off = b - self.sway_beats
+            msg = self._base_msg('loco')
+            if off % 2 == 0:
+                # 移动拍：左右方向随"移动次数"交替
+                move_i = off // 2
+                y = self.loco_speed if move_i % 2 == 0 else -self.loco_speed
+                msg.twist.linear.y = float(y)
+                return msg, ('平移-左移' if move_i % 2 == 0 else '平移-右移')
+            else:
+                # 停顿拍：速度归零，原地停一拍
+                return msg, '平移-停'
+
+        # 阶段3：蹲起蹲下（每 dip_beats 个节拍蹲一次）
+        pb = b - self.sway_beats - self.loco_beats
+        idx = pb // self.dip_beats
+        key = (cycle_num, idx)
+        if key != self._last_dip_key:
+            self._last_dip_key = key
+            return self._base_msg('transform_down'), f'蹲下#{idx + 1}(单次)'
+        self._need_loco_activate = True
+        return self._base_msg('transform_up'), '起立(transform_up)'
+
+    # ---- 无节拍序列时的时间驱动（旧逻辑，固定单拍时长）----
+    def _make_by_time(self, t):
         cycle_num = int(t / self.cycle)
         tc = t % self.cycle
 
@@ -183,14 +254,17 @@ class D1Dancer:
             msg.pose.orientation.w = qw
             return msg, f'摆头-{label}'
 
-        # 阶段2：机身摆动（loco，整机左移↔右移，每拍切换）
+        # 阶段2：机身平移（一顿一顿：一拍移动、一拍停住）
         if tc < self.sway_dur + self.loco_dur:
             phase_t = tc - self.sway_dur
+            step = int(phase_t / self.beat_period)
             msg = self._base_msg('loco')
-            step = int(phase_t / self.beat_period) % 2
-            y = self.loco_speed if step == 0 else -self.loco_speed
-            msg.twist.linear.y = float(y)
-            return msg, ('机身摆动-左移' if step == 0 else '机身摆动-右移')
+            if step % 2 == 0:
+                move_i = step // 2
+                y = self.loco_speed if move_i % 2 == 0 else -self.loco_speed
+                msg.twist.linear.y = float(y)
+                return msg, ('平移-左移' if move_i % 2 == 0 else '平移-右移')
+            return msg, '平移-停'
 
         # 阶段3：蹲起蹲下（常态 transform_up，每 dip_interval 秒插一次 transform_down）
         phase_t = tc - self.sway_dur - self.loco_dur
