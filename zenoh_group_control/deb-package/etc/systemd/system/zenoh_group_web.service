@@ -1,0 +1,17 @@
+[Unit]
+Description=Zenoh Group Control - Web UI (host only, not enabled by default)
+After=network.target
+
+[Service]
+Type=simple
+User=robot
+Environment="ROS_LOCALHOST_ONLY=1"
+Environment="ROS_DOMAIN_ID=42"
+WorkingDirectory=/home/robot
+ExecStartPre=/bin/sleep 10
+ExecStart=/bin/bash -c "python3 /opt/zenoh-group-control/group_web_zenoh.py --host 0.0.0.0 --port 8080"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

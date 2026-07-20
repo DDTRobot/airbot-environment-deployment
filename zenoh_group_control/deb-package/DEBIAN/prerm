@@ -1,0 +1,13 @@
+#!/bin/bash
+# prerm script for zenoh-group-control
+
+set -e
+
+systemctl stop zenoh_group_web.service || true
+systemctl stop zenoh_group_agent.service || true
+systemctl disable zenoh_group_web.service || true
+systemctl disable zenoh_group_agent.service || true
+
+#DEBHELPER#
+
+exit 0
