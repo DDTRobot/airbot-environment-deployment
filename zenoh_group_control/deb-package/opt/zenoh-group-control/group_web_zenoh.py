@@ -99,7 +99,7 @@ class ZenohHub:
         payload = json.dumps(cmd).encode("utf-8")
         for ns in namespaces:
             self.session.put(f"group_ctrl/cmd/{ns.strip('/')}", payload)
-        label = {"stand": "站立", "sit": "蹲下", "stop": "停止", "walk": "平地行走"}.get(action, action)
+        label = {"stand": "站立", "sit": "蹲下", "stop": "停止", "walk": "平地行走", "drive": "摇杆行走"}.get(action, action)
         return {"ok": True, "msg": f"已通过 zenoh 群发 {label} -> {len(namespaces)} 台"}
 
     def close(self):
@@ -140,6 +140,14 @@ PAGE_HTML = """<!DOCTYPE html>
   input[type=number]{width:90px;background:#0f1319;border:1px solid #2c323e;color:var(--fg);border-radius:6px;padding:6px 8px}
   #log{white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--mut);max-height:180px;overflow:auto}
   .pill{font-size:12px;padding:2px 8px;border-radius:999px;background:#222834;color:var(--mut)}
+  #pad{position:relative;width:220px;height:220px;border-radius:50%;background:radial-gradient(circle,#232a36,#161b23);border:2px solid #2c323e;touch-action:none;user-select:none}
+  #stick{position:absolute;left:50%;top:50%;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:50%;background:var(--acc);box-shadow:0 4px 14px rgba(0,0,0,.5);transition:background .1s}
+  #stick.on{background:#6aa0ff}
+  .padhint{position:absolute;color:var(--mut);font-size:12px;pointer-events:none}
+  .padup{top:6px;left:50%;transform:translateX(-50%)}
+  .paddown{bottom:6px;left:50%;transform:translateX(-50%)}
+  .padleft{left:8px;top:50%;transform:translateY(-50%)}
+  .padright{right:8px;top:50%;transform:translateY(-50%)}
 </style>
 </head>
 <body>
@@ -166,16 +174,20 @@ PAGE_HTML = """<!DOCTYPE html>
       <button class="danger" data-act="stop">⏹ 停止</button>
     </div>
     <div style="margin-top:16px;border-top:1px solid #262b36;padding-top:12px">
-      <div class="row"><strong>🚶 平地行走(loco)</strong></div>
-      <div class="row" style="margin-top:10px">
-        <label>前进 vx <input type="number" id="vx" value="0.3" step="0.1"></label>
-        <label>横移 vy <input type="number" id="vy" value="0" step="0.1"></label>
-        <label>转向 wz <input type="number" id="wz" value="0" step="0.1"></label>
-        <label>距离(m) <input type="number" id="distance" value="0" step="0.5"></label>
-        <label>或时长(s) <input type="number" id="duration" value="0" step="1"></label>
-        <button class="acc" data-act="walk">发布行走</button>
+      <div class="row" style="justify-content:space-between">
+        <strong>🕹 虚拟摇杆（平地行走 loco）</strong>
+        <label class="mut">速度 <input type="number" id="speed" value="0.3" step="0.1" style="width:70px"> m/s</label>
       </div>
-      <div class="mut" style="margin-top:8px">距离/时长都留 0 = 只切平地模式原地不动；填其一 = 走完后自动停。</div>
+      <div style="display:flex;flex-direction:column;align-items:center;margin-top:12px">
+        <div id="pad">
+          <div id="stick"></div>
+          <div class="padhint padup">前进</div>
+          <div class="padhint paddown">后退</div>
+          <div class="padhint padleft">左转</div>
+          <div class="padhint padright">右转</div>
+        </div>
+        <div class="mut" id="drv" style="margin-top:10px">按住摇杆推动方向；松手自动停。上下=前进/后退，左右=转向。</div>
+      </div>
     </div>
   </div>
 
@@ -215,17 +227,62 @@ async function scan(){
 }
 function selected(){ return robots.filter(r=>r._sel).map(r=>r.namespace); }
 
-async function publish(action){
+async function publish(action, extra){
   const ns=selected();
   if(!ns.length){ log('⚠ 未勾选任何机器人'); return; }
-  const body={namespaces:ns,action,vx:+$('#vx').value,vy:+$('#vy').value,wz:+$('#wz').value,
-    distance:+$('#distance').value,duration:+$('#duration').value};
-  log('发布 '+action+' -> ['+ns.join(', ')+'] …');
+  const body=Object.assign({namespaces:ns,action}, extra||{});
+  if(!extra) log('发布 '+action+' -> ['+ns.join(', ')+'] …');
   try{
     const j=await (await fetch('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
-    log((j.ok?'✅ ':'❌ ')+j.msg);
-  }catch(e){ log('发布失败: '+e); }
+    if(!extra) log((j.ok?'✅ ':'❌ ')+j.msg);
+  }catch(e){ if(!extra) log('发布失败: '+e); }
 }
+
+// ---------- 虚拟摇杆 ----------
+const pad=$('#pad'), stick=$('#stick');
+let dragging=false, curVx=0, curWz=0, driveTimer=null;
+const R=110-38;   // 摇杆可移动半径（pad半径110 - stick半径38）
+
+function setStick(dx,dy){
+  const dist=Math.hypot(dx,dy);
+  if(dist>R){ dx=dx/dist*R; dy=dy/dist*R; }
+  stick.style.transform=`translate(${dx}px,${dy}px)`;
+  const speed=+$('#speed').value||0.3;
+  curVx = -(dy/R)*speed;   // 上=前进(负dy)，下=后退
+  curWz = -(dx/R)*speed*2; // 左=左转(正wz)，右=右转；转向放大2倍
+  $('#drv').textContent=`vx=${curVx.toFixed(2)}  wz=${curWz.toFixed(2)}`;
+}
+function resetStick(){
+  stick.style.transform='translate(0,0)';
+  curVx=0; curWz=0;
+  $('#drv').textContent='按住摇杆推动方向；松手自动停。上下=前进/后退，左右=转向。';
+}
+function padXY(ev){
+  const r=pad.getBoundingClientRect();
+  const p=ev.touches?ev.touches[0]:ev;
+  return [p.clientX-r.left-r.width/2, p.clientY-r.top-r.height/2];
+}
+function startDrive(ev){
+  ev.preventDefault();
+  if(!selected().length){ log('⚠ 请先勾选机器人'); return; }
+  dragging=true; stick.classList.add('on');
+  const [dx,dy]=padXY(ev); setStick(dx,dy);
+  if(!driveTimer) driveTimer=setInterval(()=>{ if(dragging) publish('drive',{vx:curVx,vy:0,wz:curWz}); },200);
+}
+function moveDrive(ev){ if(dragging){ ev.preventDefault(); const [dx,dy]=padXY(ev); setStick(dx,dy);} }
+function endDrive(){
+  if(!dragging) return;
+  dragging=false; stick.classList.remove('on');
+  clearInterval(driveTimer); driveTimer=null;
+  resetStick();
+  publish('stop'); log('🕹 松手 -> 停止');
+}
+pad.addEventListener('mousedown',startDrive);
+window.addEventListener('mousemove',moveDrive);
+window.addEventListener('mouseup',endDrive);
+pad.addEventListener('touchstart',startDrive,{passive:false});
+pad.addEventListener('touchmove',moveDrive,{passive:false});
+window.addEventListener('touchend',endDrive);
 
 $('#selAll').onclick=()=>{robots.forEach(r=>r._sel=true);render();};
 $('#selNone').onclick=()=>{robots.forEach(r=>r._sel=false);render();};

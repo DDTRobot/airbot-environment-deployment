@@ -126,6 +126,8 @@ class LocalRobot(Node):
         topic = f"/{ns}{TOPIC_SUFFIX}"
         self.pub = self.create_publisher(UserCommand, topic, 10)
         self.topic = topic
+        self._drive_active = False   # 摇杆是否已激活底盘（避免每帧都发激活序列）
+        self._last_drive = 0.0
 
     def _msg(self, fsm_mode, vx=0.0, vy=0.0, wz=0.0):
         m = UserCommand()
@@ -156,17 +158,29 @@ class LocalRobot(Node):
         rate = float(cmd.get("rate", 20.0))
 
         if action == "stand":
+            self._drive_active = False
             self._repeat(self._msg(FSM_STAND), 10, rate); log("站立(transform_up)")
         elif action == "sit":
+            self._drive_active = False
             self._repeat(self._msg(FSM_SIT), 10, rate); log("蹲下(transform_down)")
         elif action == "stop":
+            self._drive_active = False
             self._repeat(self._msg(FSM_WALK, 0, 0, 0), 10, rate); log("停止(零速)")
+        elif action == "drive":
+            # 虚拟摇杆：网页按住时每隔约 200ms 发一帧速度，松手发 stop。
+            # 第一帧先补几帧零速 loco 激活底盘，之后只发当前速度（保持低延迟）。
+            if not self._drive_active:
+                self._repeat(self._msg(FSM_WALK, 0, 0, 0), 3, rate)
+                self._drive_active = True
+                log("摇杆激活(loco)")
+            self._repeat(self._msg(FSM_WALK, vx, vy, wz), 2, rate)
         elif action == "walk":
             self._repeat(self._msg(FSM_WALK, 0, 0, 0), 5, rate)  # 激活底盘
-            if distance > 0 and duration <= 0:
+            # 距离支持正负（负=后退/反向）：用 |距离|/速度 折算时长，方向由 vx/vy 符号决定
+            if abs(distance) > 0 and duration <= 0:
                 speed = math.hypot(vx, vy)
                 if speed > 1e-6:
-                    duration = distance / speed
+                    duration = abs(distance) / speed
             if duration > 0:
                 n = max(1, int(duration * rate))
                 self._repeat(self._msg(FSM_WALK, vx, vy, wz), n, rate)
