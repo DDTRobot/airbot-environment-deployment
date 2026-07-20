@@ -62,6 +62,10 @@ class RobotController:
         self._keyframes = []
         self._kf_ready = threading.Event()   # keyframe 线程已进入拖动模式
         self._kf_save = None                 # keyframe 结束时是否保存 {'name','force'}
+        # 播放就绪握手：服务器把机械臂移动到起始姿态后置位 _play_ready，
+        # 前端轮询到后出声播放并回发 /api/play/go，服务器收到才启动节拍时钟。
+        self._play_ready = threading.Event()   # 机械臂已就位，等待网页出声
+        self._play_go = threading.Event()      # 前端已出声，可以起跳节拍
 
     # ---------- 日志 ----------
     def log(self, msg):
@@ -75,6 +79,7 @@ class RobotController:
                 'state': self.state,
                 'op_name': self.op_name,
                 'keyframes': len(self._keyframes) if self.state == 'keyframe' else 0,
+                'play_ready': self._play_ready.is_set(),
                 'log': list(self._log)[-60:],
             }
 
@@ -268,8 +273,18 @@ class RobotController:
         if not os.path.exists(music_path):
             return False, f'找不到音乐文件: {music_path}'
         opts['music_path'] = music_path
+        # 每次播放前复位握手标志
+        self._play_ready.clear()
+        self._play_go.clear()
         ok, msg = self._start('playing', name or music, self._play_worker, (opts,))
         return ok, msg
+
+    def play_go(self):
+        """前端已出声，通知服务器起跳节拍时钟。"""
+        if self.state != 'playing':
+            return False, '当前没有正在播放的操作'
+        self._play_go.set()
+        return True, 'ok'
 
     def _play_worker(self, opts):
         try:
@@ -300,6 +315,8 @@ class RobotController:
             servo_rate=float(opts.get('servo_rate', 50.0)),
             move_ratio=float(opts.get('move_ratio', 0.6)),
             dance_speed=float(opts.get('dance_speed', 1.5)),
+            start_delay=float(opts.get('start_delay', 0.0)),
+            web_audio=bool(opts.get('web_audio', False)),
             url=ARM_URL, port=ARM_PORT,
             # D1 参数（与 dance_to_music 命令行同名）
             d1_namespace=opts.get('d1_namespace', 'd15019978'),
@@ -370,6 +387,10 @@ class RobotController:
         if dancer is None:
             self.log('D1 舞者不可用（缺 ROS2/ddt_msgs 或初始化失败），退出。')
             return
+        # D1 已就绪：等待启动延时，与网页出声时刻对齐
+        self._wait_start_delay(A)
+        if self.stop_event.is_set():
+            return
         player_proc = None if A.no_audio else dtm._try_play_audio(A.music)
         try:
             t0 = time.time()
@@ -426,6 +447,34 @@ class RobotController:
                 player_proc.terminate()
         self.log('[DRY-RUN] 模拟结束')
 
+    # ---- 机械臂/D1 就绪后与网页出声对齐（就绪握手；无网页出声时退化为固定延时） ----
+    def _wait_start_delay(self, A):
+        web_audio = getattr(A, 'web_audio', False)
+        if web_audio:
+            # 握手：告诉前端“机械臂已就位”，前端出声后回发 /api/play/go。
+            # 这样无论前面分析节拍花了多久，服务器与网页都以“就位”为共同起点起跳。
+            self.log('机械臂已就位，等待网页出声...')
+            self._play_ready.set()
+            waited = 0.0
+            timeout = 20.0  # 兜底：前端一直没出声（比如浏览器拦截）也别永久卡住
+            while not self._play_go.is_set() and not self.stop_event.is_set():
+                if waited >= timeout:
+                    self.log('等待网页出声超时，直接起跳（可能不同步）')
+                    break
+                time.sleep(0.02)
+                waited += 0.02
+            if self._play_go.is_set():
+                self.log('网页已出声，起跳！')
+            return
+        # 非网页出声（服务器本地放音频）：用固定延时给机械臂就位缓冲。
+        delay = getattr(A, 'start_delay', 0.0) or 0.0
+        if delay <= 0:
+            return
+        self.log(f'机械臂已就位，等待 {delay:.1f}s 后起跳...')
+        t_wait = time.time()
+        while (time.time() - t_wait) < delay and not self.stop_event.is_set():
+            time.sleep(0.05)
+
     # ---- 连续轨迹播放（搬自 dance_to_music.do_play，去交互 + 检查 stop_event） ----
     def _play_continuous(self, A, robot, meta, beat_times, duration,
                          RobotMode, SpeedProfile, d1=None):
@@ -447,6 +496,9 @@ class RobotController:
         if has_eef and moves[0]['frames'][0]['eef']:
             robot.move_eef_pos(moves[0]['frames'][0]['eef'], blocking=True)
         time.sleep(0.3)
+
+        # 机械臂已就绪：等待启动延时，与网页出声时刻对齐（前端在发起播放后也等相同秒数才出声）
+        self._wait_start_delay(A)
 
         player_proc = None if A.no_audio else dtm._try_play_audio(A.music)
         robot.switch_mode(RobotMode.SERVO_JOINT_POS)
@@ -538,6 +590,9 @@ class RobotController:
         if has_eef and kfs[0]['eef']:
             robot.move_eef_pos(kfs[0]['eef'], blocking=True)
         time.sleep(0.3)
+
+        # 机械臂已就绪：等待启动延时，与网页出声时刻对齐
+        self._wait_start_delay(A)
 
         player_proc = None if A.no_audio else dtm._try_play_audio(A.music)
         robot.switch_mode(RobotMode.SERVO_JOINT_POS)
@@ -768,6 +823,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({'ok': ok, 'msg': msg}, 200 if ok else 400)
             elif path == '/api/play/start':
                 self._handle_play_start()
+            elif path == '/api/play/go':
+                ok, msg = CTRL.play_go()
+                self._send_json({'ok': ok, 'msg': msg}, 200 if ok else 400)
             else:
                 self._send_json({'error': 'not found'}, 404)
         except Exception as e:
@@ -992,6 +1050,8 @@ PAGE_HTML = r"""<!DOCTYPE html>
       <input type="number" id="beatsPerMove" value="1" min="1" max="8" style="width:70px">
       <label style="min-width:auto">舞速(rad/s)</label>
       <input type="number" id="danceSpeed" value="1.5" step="0.1" style="width:70px">
+      <label style="min-width:auto">出声微调(秒)</label>
+      <input type="number" id="startDelay" value="0" min="0" max="15" step="0.1" style="width:70px">
       <label style="min-width:auto"><input type="checkbox" id="noLoop"> 不循环</label>
       <label style="min-width:auto"><input type="checkbox" id="noAudio"> 不放音频</label>
       <label style="min-width:auto"><input type="checkbox" id="dryRun"> 预演(不动机械臂)</label>
@@ -1001,7 +1061,8 @@ PAGE_HTML = r"""<!DOCTYPE html>
       <button class="btn-red" onclick="stopAll()">■ 停止</button>
     </div>
     <div class="hint">⚠️ 点“播放”会真实移动机械臂/D1，会弹窗二次确认。先勾“预演”只放音乐+打印时间线验证节拍。<br>
-      “只 D1”不需要选轨迹（D1 跳的是内置编舞，非录制回放），需要机器人上装有 ROS2/ddt_msgs。</div>
+      “只 D1”不需要选轨迹（D1 跳的是内置编舞，非录制回放），需要机器人上装有 ROS2/ddt_msgs。<br>
+      网页出声时会<b>自动等机械臂就位后再出声</b>（分析节拍/移动耗时多久都会自动对齐）。「出声微调」一般填 0，若感觉音乐比动作早/晚可微调（正数=晚出声）。</div>
   </div>
 
   <!-- 日志 -->
@@ -1064,6 +1125,27 @@ function startWebAudio() {
   });
 }
 
+// 在用户点击的同步上下文里“解锁”音频：静音播一下再暂停，规避浏览器自动播放限制，
+// 这样延时之后即使在 await 里再 play() 也不会被拦截。返回是否解锁成功。
+function unlockWebAudio() {
+  return new Promise((resolve) => {
+    const player = document.getElementById('player');
+    if (!player.src) { resolve(false); return; }
+    const p = player.play();
+    if (p && p.then) {
+      p.then(() => { player.pause(); player.currentTime = 0; resolve(true); })
+       .catch(err => {
+         alert('浏览器无法自动播放音频：' + err + '\n请手动点一下播放器的播放键，或取消“网页出声”。');
+         resolve(false);
+       });
+    } else {
+      player.pause(); player.currentTime = 0; resolve(true);
+    }
+  });
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
 async function recStart() {
   const mode = document.getElementById('recMode').value;
   const name = document.getElementById('recName').value.trim();
@@ -1108,12 +1190,17 @@ async function playStart() {
     if (!confirm('⚠️ 安全确认\n\n即将真实移动'+subj+'并按节拍播放。\n请确认周围留足空间、无人靠近！\n\n确认开始？')) return;
   }
 
-  // 网页出声：先让浏览器音频开始播放，机器人再按节拍跳（服务器不再本地放音）
   const web = document.getElementById('webAudio').checked;
+  const startDelay = Math.max(0, parseFloat(document.getElementById('startDelay').value) || 0);
   let serverNoAudio = document.getElementById('noAudio').checked;
+  // dry-run 只放音乐不动机械臂，无需就绪握手（服务器不会置位 play_ready）
+  const handshake = web && !dry;
+
+  // 网页出声：先在点击的同步上下文里“解锁”音频（否则之后在 await 里 play() 会被浏览器拦截），
+  // 之后不立即出声——等服务器分析完节拍、把机械臂移动到起始姿态并置位“就绪”后再出声，保证同步。
   if (web) {
     onMusicChange();  // 确保 src 已就绪
-    const ok = await startWebAudio();
+    const ok = await unlockWebAudio();
     if (!ok) return;  // 浏览器没能出声就不启动机器人，避免不同步
     serverNoAudio = true;  // 浏览器出声时，服务器端强制静音
   }
@@ -1125,8 +1212,48 @@ async function playStart() {
     no_loop: document.getElementById('noLoop').checked,
     no_audio: serverNoAudio,
     dry_run: dry,
+    start_delay: startDelay,
+    web_audio: handshake,   // 服务器据此决定是否走“就绪握手”
   });
-  if (!r.ok) { alert(r.msg); if (web) document.getElementById('player').pause(); }
+  if (!r.ok) {
+    alert(r.msg);
+    if (web) document.getElementById('player').pause();
+    return;
+  }
+
+  if (!web) return;
+
+  if (handshake) {
+    // 等服务器把机械臂移动到起始姿态并置位“就绪”（分析节拍耗时多久都不影响）
+    const ready = await waitPlayReady();
+    if (!ready) {
+      // 服务器还没就绪就已退出/停止：别出声了
+      document.getElementById('player').pause();
+      return;
+    }
+    if (startDelay > 0) await sleep(startDelay * 1000);  // 可选微调音画偏移
+    const played = await startWebAudio();
+    if (!played) { await api('/api/play/stop', {}); return; }
+    await api('/api/play/go', {});   // 通知服务器起跳节拍时钟
+  } else {
+    // dry-run 等无握手场景：直接出声（服务器同步放音/不放音由其自身逻辑处理）
+    const played = await startWebAudio();
+    if (!played) { await api('/api/play/stop', {}); }
+  }
+}
+
+// 轮询等待服务器置位 play_ready（机械臂就位）。返回 true=就绪，false=已退出/超时。
+async function waitPlayReady() {
+  const deadline = 60000;   // 最多等 60s（含分析节拍 + 移动到起始姿态）
+  const t0 = performance.now();
+  while (performance.now() - t0 < deadline) {
+    let s;
+    try { s = await api('/api/status'); } catch(e) { await sleep(200); continue; }
+    if (s.state !== 'playing') return false;  // 播放线程已结束（出错/停止）
+    if (s.play_ready) return true;
+    await sleep(150);
+  }
+  return false;
 }
 
 async function refreshLists() {
