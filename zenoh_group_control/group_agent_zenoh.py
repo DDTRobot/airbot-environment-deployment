@@ -196,8 +196,8 @@ class LocalRobot(Node):
 def main():
     ap = argparse.ArgumentParser(description="从机 zenoh 代理（无网页）")
     ap.add_argument("--ns", default=None, help="命名空间；默认读环境变量/主机名")
-    ap.add_argument("--connect", default=None,
-                    help="zenoh 路由器 endpoint，如 tcp/192.168.1.10:7447")
+    ap.add_argument("--connect", default=os.environ.get("ZENOH_CONNECT"),
+                    help="连接到 zenoh 会合点，如 tcp/192.168.1.10:7447（默认读环境变量 ZENOH_CONNECT）")
     ap.add_argument("--period", type=float, default=1.0, help="心跳周期(秒)")
     args = ap.parse_args()
 

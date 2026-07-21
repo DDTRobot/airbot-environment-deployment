@@ -23,6 +23,7 @@ zenoh key 约定（与 group_agent_zenoh.py 对应）:
 
 import argparse
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,10 +55,14 @@ def payload_bytes(sample):
 class ZenohHub:
     """主机端 zenoh 会话：订阅心跳发现从机 + 发布群控命令。"""
 
-    def __init__(self, connect=None):
+    def __init__(self, connect=None, listen=None):
         conf = zenoh.Config()
         if connect:
             conf.insert_json5("connect/endpoints", json.dumps([connect]))
+        if listen:
+            # 主机主动监听一个 TCP 端口，充当会合点：从机 --connect 到这里，
+            # 不依赖多播（WiFi 下多播常被 AP 拦截）。
+            conf.insert_json5("listen/endpoints", json.dumps([listen]))
         self.session = zenoh.open(conf)
         self._beats = {}       # ns -> {host, cmd_topic, t}
         self._lock = threading.Lock()
@@ -354,14 +359,19 @@ def main():
     ap = argparse.ArgumentParser(description="D1 机器人群控网页（纯 zenoh）")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--connect", default=None,
-                    help="zenoh 路由器 endpoint，如 tcp/192.168.1.10:7447")
+    ap.add_argument("--connect", default=os.environ.get("ZENOH_CONNECT"),
+                    help="连接到 zenoh 端点，如 tcp/192.168.1.10:7447（默认读环境变量 ZENOH_CONNECT）")
+    ap.add_argument("--listen", default=os.environ.get("ZENOH_LISTEN", "tcp/0.0.0.0:7447"),
+                    help="本机监听端点做会合点，从机连它（默认 tcp/0.0.0.0:7447，绕开WiFi多播）")
     args = ap.parse_args()
 
     global HUB
-    HUB = ZenohHub(connect=args.connect)
+    listen = args.listen if args.listen and args.listen.lower() != "none" else None
+    HUB = ZenohHub(connect=args.connect, listen=listen)
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"群控网页(zenoh)已启动: http://{args.host}:{args.port}  (Ctrl+C 退出)")
+    if listen:
+        print(f"zenoh 监听: {listen}  -> 从机用 --connect tcp/<本机IP>:7447 连接")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
