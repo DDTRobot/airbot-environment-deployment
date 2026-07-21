@@ -36,6 +36,23 @@ except ImportError:
 
 
 OFFLINE_AFTER = 5.0   # 超过这么多秒没心跳视为离线
+ZENOH_PORT = 7447     # 主机 zenoh 监听端口（从机 --connect 到这里）
+
+
+def local_ip():
+    """获取本机在局域网中的 IP（连一个外部地址看本地出口 IP，不真正发包）。"""
+    import socket as _s
+    try:
+        sk = _s.socket(_s.AF_INET, _s.SOCK_DGRAM)
+        sk.connect(("8.8.8.8", 80))
+        ip = sk.getsockname()[0]
+        sk.close()
+        return ip
+    except Exception:
+        try:
+            return _s.gethostbyname(_s.gethostname())
+        except Exception:
+            return "127.0.0.1"
 
 
 def payload_bytes(sample):
@@ -334,6 +351,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif path == "/api/scan":
             self._send_json({"items": HUB.scan()})
+        elif path == "/api/whoami":
+            # 从机据此确认“这台就是群控主机”，并拿到 zenoh 连接地址
+            self._send_json({"service": "zenoh-group-control",
+                             "zenoh": f"tcp/{local_ip()}:{ZENOH_PORT}",
+                             "ip": local_ip(), "port": ZENOH_PORT})
         else:
             self._send_json({"error": "not found"}, 404)
 

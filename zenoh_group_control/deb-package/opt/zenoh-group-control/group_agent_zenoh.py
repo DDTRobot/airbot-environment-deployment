@@ -23,8 +23,8 @@ zenoh key 约定:
 
 用法（每台从机）:
     source /opt/d1_ros2/namespace.sh
-    python3 group_agent_zenoh.py
-    python3 group_agent_zenoh.py --ns d15019978 --connect tcp/192.168.1.10:7447
+    python3 group_agent_zenoh.py                 # 自动发现主机(扫本网段找网页)，无需填IP
+    python3 group_agent_zenoh.py --connect tcp/192.168.1.10:7447   # 手动指定主机
 """
 
 import argparse
@@ -49,6 +49,51 @@ FSM_STAND = "transform_up"
 FSM_SIT = "transform_down"
 FSM_WALK = "loco"
 TOPIC_SUFFIX = "/command/user_command"
+WEB_PORT = 8080       # 主机网页端口，从机据此自动发现主机
+ZENOH_PORT = 7447
+
+
+def discover_host_zenoh(web_port=WEB_PORT, timeout=0.3, log=print):
+    """自动发现群控主机：扫本网段哪台在 web_port 上响应 /api/whoami。
+    返回 zenoh 连接串 tcp/<主机IP>:7447，找不到返回 None。
+    纯 TCP 单播（WiFi 下通），不依赖多播。"""
+    import ipaddress
+    import urllib.request
+
+    # 本机在局域网的 IP + 网段
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.connect(("8.8.8.8", 80))
+        my_ip = sk.getsockname()[0]
+        sk.close()
+    except Exception:
+        return None
+
+    net = ipaddress.ip_network(my_ip + "/24", strict=False)
+    hosts = [str(h) for h in net.hosts()]
+    found = {}
+    lock = threading.Lock()
+
+    def probe(ip):
+        try:
+            with urllib.request.urlopen(f"http://{ip}:{web_port}/api/whoami",
+                                        timeout=timeout) as r:
+                d = json.loads(r.read().decode("utf-8"))
+                if d.get("service") == "zenoh-group-control":
+                    with lock:
+                        found["z"] = d.get("zenoh") or f"tcp/{ip}:{ZENOH_PORT}"
+        except Exception:
+            pass
+
+    log(f"自动发现主机中…扫描 {net}")
+    threads = [threading.Thread(target=probe, args=(ip,), daemon=True) for ip in hosts]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+        if "z" in found:
+            break
+    return found.get("z")
 
 
 def detect_namespace(cli_ns):
@@ -197,24 +242,41 @@ def main():
     ap = argparse.ArgumentParser(description="从机 zenoh 代理（无网页）")
     ap.add_argument("--ns", default=None, help="命名空间；默认读环境变量/主机名")
     ap.add_argument("--connect", default=os.environ.get("ZENOH_CONNECT"),
-                    help="连接到 zenoh 会合点，如 tcp/192.168.1.10:7447（默认读环境变量 ZENOH_CONNECT）")
+                    help="连接到 zenoh 会合点，如 tcp/192.168.1.10:7447（默认读环境变量 ZENOH_CONNECT；不填则自动发现主机）")
+    ap.add_argument("--no-discover", action="store_true",
+                    help="禁用自动发现主机，只用多播/指定的 --connect")
     ap.add_argument("--period", type=float, default=1.0, help="心跳周期(秒)")
     args = ap.parse_args()
 
     ns = detect_namespace(args.ns)
     host = socket.gethostname()
 
+    def log(msg):
+        print(f"[{ns}] {msg}")
+
+    # 连接地址：优先 --connect/环境变量；否则自动发现主机（扫本网段找网页）
+    connect = args.connect
+    if not connect and not args.no_discover:
+        # 开机时 WiFi 可能还没就绪，重试几轮
+        for attempt in range(10):
+            connect = discover_host_zenoh(log=log)
+            if connect:
+                log(f"已自动发现主机: {connect}")
+                break
+            log(f"未发现主机，5秒后重试({attempt + 1}/10)…")
+            time.sleep(5)
+        if not connect:
+            log("仍未发现主机，回退到 zenoh 多播发现（WiFi 下可能失败，"
+                "可用 --connect 或 ZENOH_CONNECT 指定主机IP）")
+
     if not rclpy.ok():
         rclpy.init()
     robot = LocalRobot(ns)
 
     conf = zenoh.Config()
-    if args.connect:
-        conf.insert_json5("connect/endpoints", json.dumps([args.connect]))
+    if connect:
+        conf.insert_json5("connect/endpoints", json.dumps([connect]))
     session = zenoh.open(conf)
-
-    def log(msg):
-        print(f"[{ns}] {msg}")
 
     # 命令执行放到独立线程，避免阻塞 zenoh 回调
     def on_cmd(sample):
@@ -230,14 +292,24 @@ def main():
     log(f"zenoh 代理启动 host={host}  订阅 group_ctrl/cmd/{ns} 和 /all  "
         f"本地话题 {robot.topic}")
 
+    # 优雅退出：systemd stop/restart 发的是 SIGTERM，必须显式处理，
+    # 否则进程不理会停止信号，systemctl 会卡到超时(默认90s)才强杀。
+    import signal
+    stop_event = threading.Event()
+
+    def _on_signal(signum, frame):
+        log(f"收到信号 {signum}，正在退出…")
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+
     try:
-        while True:
+        while not stop_event.is_set():
             beat = json.dumps({"namespace": ns, "host": host, "t": time.time(),
                                "cmd_topic": robot.topic})
             session.put(f"group_ctrl/hb/{ns}", beat.encode("utf-8"))
-            time.sleep(args.period)
-    except KeyboardInterrupt:
-        pass
+            stop_event.wait(args.period)   # 可被信号立即打断的 sleep
     finally:
         try:
             sub1.undeclare(); sub2.undeclare()
