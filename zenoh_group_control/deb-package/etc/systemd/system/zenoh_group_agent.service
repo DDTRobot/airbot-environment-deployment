@@ -7,6 +7,7 @@ Type=simple
 User=robot
 Environment="ROS_LOCALHOST_ONLY=1"
 Environment="ROS_DOMAIN_ID=42"
+Environment="PYTHONUNBUFFERED=1"
 EnvironmentFile=-/etc/zenoh-group-control/agent.env
 WorkingDirectory=/home/robot
 ExecStartPre=/bin/sleep 15

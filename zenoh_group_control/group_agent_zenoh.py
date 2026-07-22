@@ -252,7 +252,7 @@ def main():
     host = socket.gethostname()
 
     def log(msg):
-        print(f"[{ns}] {msg}")
+        print(f"[{ns}] {msg}", flush=True)
 
     # 连接地址：优先 --connect/环境变量；否则自动发现主机（扫本网段找网页）
     connect = args.connect
