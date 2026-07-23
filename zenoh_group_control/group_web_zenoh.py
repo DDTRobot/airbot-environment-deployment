@@ -121,7 +121,7 @@ class ZenohHub:
         payload = json.dumps(cmd).encode("utf-8")
         for ns in namespaces:
             self.session.put(f"group_ctrl/cmd/{ns.strip('/')}", payload)
-        label = {"stand": "站立", "sit": "蹲下", "stop": "停止", "walk": "平地行走", "drive": "摇杆行走"}.get(action, action)
+        label = {"stand": "站立", "sit": "蹲下", "stop": "停止", "walk": "平地行走", "drive": "摇杆行走", "head": "摆头"}.get(action, action)
         return {"ok": True, "msg": f"已通过 zenoh 群发 {label} -> {len(namespaces)} 台"}
 
     def close(self):
@@ -167,6 +167,8 @@ PAGE_HTML = """<!DOCTYPE html>
   .stick.on{background:#6aa0ff}
   #stick2{background:#2ecc71}
   #stick2.on{background:#57e08b}
+  #stick3{background:#e67e22}
+  #stick3.on{background:#f0983f}
   .padtitle{font-size:13px;color:var(--fg);margin-bottom:8px}
   .drvhint{margin-top:8px;font-size:12px}
   .padhint{position:absolute;color:var(--mut);font-size:12px;pointer-events:none}
@@ -202,7 +204,10 @@ PAGE_HTML = """<!DOCTYPE html>
     <div style="margin-top:16px;border-top:1px solid #262b36;padding-top:12px">
       <div class="row" style="justify-content:space-between">
         <strong>🕹 虚拟摇杆</strong>
-        <label class="mut">速度 <input type="number" id="speed" value="0.3" step="0.1" style="width:70px"> m/s</label>
+        <div class="row">
+          <label class="mut">速度 <input type="number" id="speed" value="0.3" step="0.1" style="width:70px"> m/s</label>
+          <label class="mut">摆头幅度 <input type="number" id="headdeg" value="15" step="5" style="width:60px">°</label>
+        </div>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:24px;justify-content:center;margin-top:12px">
 
@@ -228,6 +233,18 @@ PAGE_HTML = """<!DOCTYPE html>
             <div class="padhint padright">右移</div>
           </div>
           <div class="mut drvhint" id="drv2">上下=前后平移，左右=左右平移</div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;align-items:center">
+          <div class="padtitle">摆头（头部姿态）</div>
+          <div id="pad3" class="pad">
+            <div id="stick3" class="stick"></div>
+            <div class="padhint padup">抬头</div>
+            <div class="padhint paddown">低头</div>
+            <div class="padhint padleft">左摇</div>
+            <div class="padhint padright">右摇</div>
+          </div>
+          <div class="mut drvhint" id="drv3">上下=抬头/低头，左右=左右摇头</div>
         </div>
 
       </div>
@@ -281,25 +298,25 @@ async function publish(action, extra){
   }catch(e){ if(!extra) log('发布失败: '+e); }
 }
 
-// ---------- 虚拟摇杆（两个：行走 / 平移）----------
-// 同一时刻只允许一个摇杆生效，避免两套速度指令打架。
+// ---------- 虚拟摇杆（行走 / 平移 / 摆头）----------
+// 同一时刻只允许一个摇杆生效，避免多套指令打架。
 let activePad=null;
 
 function makeJoystick(opts){
-  // opts: {pad, stick, hint, defHint, map(nx,ny,speed)->{vx,vy,wz}}
+  // opts: {pad, stick, hint, defHint, action, map(nx,ny)->params, onEnd()}
   const pad=$(opts.pad), stick=$(opts.stick);
-  let dragging=false, cur={vx:0,vy:0,wz:0}, timer=null;
+  let dragging=false, cur={}, timer=null;
   const R=95-33;  // pad半径95 - stick半径33
+  const act=opts.action||'drive';
 
   function set(dx,dy){
     const dist=Math.hypot(dx,dy);
     if(dist>R){ dx=dx/dist*R; dy=dy/dist*R; }
     stick.style.transform=`translate(${dx}px,${dy}px)`;
-    const speed=+$('#speed').value||0.3;
-    cur=opts.map(dx/R, dy/R, speed);
-    $(opts.hint).textContent=`vx=${cur.vx.toFixed(2)} vy=${cur.vy.toFixed(2)} wz=${cur.wz.toFixed(2)}`;
+    cur=opts.map(dx/R, dy/R);
+    $(opts.hint).textContent=Object.entries(cur).map(([k,v])=>`${k}=${(+v).toFixed(2)}`).join(' ');
   }
-  function reset(){ stick.style.transform='translate(0,0)'; cur={vx:0,vy:0,wz:0}; $(opts.hint).textContent=opts.defHint; }
+  function reset(){ stick.style.transform='translate(0,0)'; cur={}; $(opts.hint).textContent=opts.defHint; }
   function xy(ev){ const r=pad.getBoundingClientRect(); const p=ev.touches?ev.touches[0]:ev; return [p.clientX-r.left-r.width/2, p.clientY-r.top-r.height/2]; }
   function start(ev){
     ev.preventDefault();
@@ -307,14 +324,14 @@ function makeJoystick(opts){
     if(activePad && activePad!==pad){ log('⚠ 另一个摇杆正在使用'); return; }
     activePad=pad; dragging=true; stick.classList.add('on');
     const [dx,dy]=xy(ev); set(dx,dy);
-    if(!timer) timer=setInterval(()=>{ if(dragging) publish('drive',{vx:cur.vx,vy:cur.vy,wz:cur.wz}); },200);
+    if(!timer) timer=setInterval(()=>{ if(dragging) publish(act,cur); },200);
   }
   function move(ev){ if(dragging){ ev.preventDefault(); const [dx,dy]=xy(ev); set(dx,dy);} }
   function end(){
     if(!dragging) return;
     dragging=false; stick.classList.remove('on');
     clearInterval(timer); timer=null; reset(); activePad=null;
-    publish('stop'); log('🕹 松手 -> 停止');
+    opts.onEnd();
   }
   pad.addEventListener('mousedown',start);
   window.addEventListener('mousemove',move);
@@ -323,18 +340,29 @@ function makeJoystick(opts){
   pad.addEventListener('touchmove',move,{passive:false});
   window.addEventListener('touchend',end);
 }
+const spd=()=>+$('#speed').value||0.3;
+const headRad=()=> (+$('#headdeg').value||15)*Math.PI/180;
 
 // 摇杆1：行走 —— 上下=前进/后退(vx)，左右=转向(wz)
 makeJoystick({
-  pad:'#pad', stick:'#stick', hint:'#drv',
+  pad:'#pad', stick:'#stick', hint:'#drv', action:'drive',
   defHint:'上下=前进/后退，左右=转向',
-  map:(nx,ny,speed)=>({vx:-ny*speed, vy:0, wz:-nx*speed*2})
+  map:(nx,ny)=>({vx:-ny*spd(), vy:0, wz:-nx*spd()*2}),
+  onEnd:()=>{ publish('stop'); log('🕹 松手 -> 停止'); }
 });
-// 摇杆2：平移 —— 上下=前后平移(vx)，左右=左右平移(vy)，不转向
+// 摇杆2：平移 —— 上下=前后(vx)，左右=左右(vy)
 makeJoystick({
-  pad:'#pad2', stick:'#stick2', hint:'#drv2',
+  pad:'#pad2', stick:'#stick2', hint:'#drv2', action:'drive',
   defHint:'上下=前后平移，左右=左右平移',
-  map:(nx,ny,speed)=>({vx:-ny*speed, vy:-nx*speed, wz:0})
+  map:(nx,ny)=>({vx:-ny*spd(), vy:-nx*spd(), wz:0}),
+  onEnd:()=>{ publish('stop'); log('🕹 松手 -> 停止'); }
+});
+// 摇杆3：摆头 —— 上下=抬头/低头(pitch)，左右=左右摇头(yaw)
+makeJoystick({
+  pad:'#pad3', stick:'#stick3', hint:'#drv3', action:'head',
+  defHint:'上下=抬头/低头，左右=左右摇头',
+  map:(nx,ny)=>({roll:0, pitch:-ny*headRad(), yaw:-nx*headRad()}),
+  onEnd:()=>{ publish('head',{roll:0,pitch:0,yaw:0}); log('🕹 松手 -> 头部回正'); }
 });
 
 $('#selAll').onclick=()=>{robots.forEach(r=>r._sel=true);render();};
@@ -399,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
                     action=d.get("action", ""),
                     vx=float(d.get("vx", 0.3)), vy=float(d.get("vy", 0.0)),
                     wz=float(d.get("wz", 0.0)),
+                    roll=float(d.get("roll", 0.0)), pitch=float(d.get("pitch", 0.0)),
+                    yaw=float(d.get("yaw", 0.0)),
                     distance=float(d.get("distance", 0.0)),
                     duration=float(d.get("duration", 0.0)))
                 self._send_json(res)

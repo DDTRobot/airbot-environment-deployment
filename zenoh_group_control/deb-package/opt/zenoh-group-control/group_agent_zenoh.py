@@ -48,6 +48,7 @@ from ddt_msgs.msg import UserCommand
 FSM_STAND = "transform_up"
 FSM_SIT = "transform_down"
 FSM_WALK = "loco"
+FSM_HEAD = "rl_3"     # 摆头/姿态模式（发 pose.orientation 四元数）
 TOPIC_SUFFIX = "/command/user_command"
 WEB_PORT = 8080       # 主机网页端口，从机据此自动发现主机
 ZENOH_PORT = 7447
@@ -174,12 +175,13 @@ class LocalRobot(Node):
         self._drive_active = False   # 摇杆是否已激活底盘（避免每帧都发激活序列）
         self._last_drive = 0.0
 
-    def _msg(self, fsm_mode, vx=0.0, vy=0.0, wz=0.0):
+    def _msg(self, fsm_mode, vx=0.0, vy=0.0, wz=0.0,
+             roll=0.0, pitch=0.0, yaw=0.0):
         m = UserCommand()
         m.header.stamp = self.get_clock().now().to_msg()
         m.header.frame_id = "base_link"
         m.fsm_mode = fsm_mode
-        qx, qy, qz, qw = euler_to_quaternion(0.0, 0.0, 0.0)
+        qx, qy, qz, qw = euler_to_quaternion(roll, pitch, yaw)
         m.pose.orientation.x, m.pose.orientation.y = qx, qy
         m.pose.orientation.z, m.pose.orientation.w = qz, qw
         m.twist.linear.x = float(vx)
@@ -198,6 +200,8 @@ class LocalRobot(Node):
         action = cmd.get("action", "")
         vx = float(cmd.get("vx", 0.3)); vy = float(cmd.get("vy", 0.0))
         wz = float(cmd.get("wz", 0.0))
+        roll = float(cmd.get("roll", 0.0)); pitch = float(cmd.get("pitch", 0.0))
+        yaw = float(cmd.get("yaw", 0.0))
         distance = float(cmd.get("distance", 0.0))
         duration = float(cmd.get("duration", 0.0))
         rate = float(cmd.get("rate", 20.0))
@@ -219,6 +223,11 @@ class LocalRobot(Node):
                 self._drive_active = True
                 log("摇杆激活(loco)")
             self._repeat(self._msg(FSM_WALK, vx, vy, wz), 2, rate)
+        elif action == "head":
+            # 摆头：rl_3 模式 + 姿态四元数。左右摇头=yaw，上下点头=pitch，歪头=roll。
+            # 与行走互斥：进入摆头即认为退出了 loco 激活态。
+            self._drive_active = False
+            self._repeat(self._msg(FSM_HEAD, roll=roll, pitch=pitch, yaw=yaw), 2, rate)
         elif action == "walk":
             self._repeat(self._msg(FSM_WALK, 0, 0, 0), 5, rate)  # 激活底盘
             # 距离支持正负（负=后退/反向）：用 |距离|/速度 折算时长，方向由 vx/vy 符号决定
