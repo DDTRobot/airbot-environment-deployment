@@ -162,9 +162,13 @@ PAGE_HTML = """<!DOCTYPE html>
   input[type=number]{width:90px;background:#0f1319;border:1px solid #2c323e;color:var(--fg);border-radius:6px;padding:6px 8px}
   #log{white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--mut);max-height:180px;overflow:auto}
   .pill{font-size:12px;padding:2px 8px;border-radius:999px;background:#222834;color:var(--mut)}
-  #pad{position:relative;width:220px;height:220px;border-radius:50%;background:radial-gradient(circle,#232a36,#161b23);border:2px solid #2c323e;touch-action:none;user-select:none}
-  #stick{position:absolute;left:50%;top:50%;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:50%;background:var(--acc);box-shadow:0 4px 14px rgba(0,0,0,.5);transition:background .1s}
-  #stick.on{background:#6aa0ff}
+  .pad{position:relative;width:190px;height:190px;border-radius:50%;background:radial-gradient(circle,#232a36,#161b23);border:2px solid #2c323e;touch-action:none;user-select:none}
+  .stick{position:absolute;left:50%;top:50%;width:66px;height:66px;margin:-33px 0 0 -33px;border-radius:50%;background:var(--acc);box-shadow:0 4px 14px rgba(0,0,0,.5);transition:background .1s}
+  .stick.on{background:#6aa0ff}
+  #stick2{background:#2ecc71}
+  #stick2.on{background:#57e08b}
+  .padtitle{font-size:13px;color:var(--fg);margin-bottom:8px}
+  .drvhint{margin-top:8px;font-size:12px}
   .padhint{position:absolute;color:var(--mut);font-size:12px;pointer-events:none}
   .padup{top:6px;left:50%;transform:translateX(-50%)}
   .paddown{bottom:6px;left:50%;transform:translateX(-50%)}
@@ -197,18 +201,35 @@ PAGE_HTML = """<!DOCTYPE html>
     </div>
     <div style="margin-top:16px;border-top:1px solid #262b36;padding-top:12px">
       <div class="row" style="justify-content:space-between">
-        <strong>🕹 虚拟摇杆（平地行走 loco）</strong>
+        <strong>🕹 虚拟摇杆</strong>
         <label class="mut">速度 <input type="number" id="speed" value="0.3" step="0.1" style="width:70px"> m/s</label>
       </div>
-      <div style="display:flex;flex-direction:column;align-items:center;margin-top:12px">
-        <div id="pad">
-          <div id="stick"></div>
-          <div class="padhint padup">前进</div>
-          <div class="padhint paddown">后退</div>
-          <div class="padhint padleft">左转</div>
-          <div class="padhint padright">右转</div>
+      <div style="display:flex;flex-wrap:wrap;gap:24px;justify-content:center;margin-top:12px">
+
+        <div style="display:flex;flex-direction:column;align-items:center">
+          <div class="padtitle">行走（前进/转向）</div>
+          <div id="pad" class="pad">
+            <div id="stick" class="stick"></div>
+            <div class="padhint padup">前进</div>
+            <div class="padhint paddown">后退</div>
+            <div class="padhint padleft">左转</div>
+            <div class="padhint padright">右转</div>
+          </div>
+          <div class="mut drvhint" id="drv">上下=前进/后退，左右=转向</div>
         </div>
-        <div class="mut" id="drv" style="margin-top:10px">按住摇杆推动方向；松手自动停。上下=前进/后退，左右=转向。</div>
+
+        <div style="display:flex;flex-direction:column;align-items:center">
+          <div class="padtitle">平移（机身横移）</div>
+          <div id="pad2" class="pad">
+            <div id="stick2" class="stick"></div>
+            <div class="padhint padup">前移</div>
+            <div class="padhint paddown">后移</div>
+            <div class="padhint padleft">左移</div>
+            <div class="padhint padright">右移</div>
+          </div>
+          <div class="mut drvhint" id="drv2">上下=前后平移，左右=左右平移</div>
+        </div>
+
       </div>
     </div>
   </div>
@@ -260,51 +281,61 @@ async function publish(action, extra){
   }catch(e){ if(!extra) log('发布失败: '+e); }
 }
 
-// ---------- 虚拟摇杆 ----------
-const pad=$('#pad'), stick=$('#stick');
-let dragging=false, curVx=0, curWz=0, driveTimer=null;
-const R=110-38;   // 摇杆可移动半径（pad半径110 - stick半径38）
+// ---------- 虚拟摇杆（两个：行走 / 平移）----------
+// 同一时刻只允许一个摇杆生效，避免两套速度指令打架。
+let activePad=null;
 
-function setStick(dx,dy){
-  const dist=Math.hypot(dx,dy);
-  if(dist>R){ dx=dx/dist*R; dy=dy/dist*R; }
-  stick.style.transform=`translate(${dx}px,${dy}px)`;
-  const speed=+$('#speed').value||0.3;
-  curVx = -(dy/R)*speed;   // 上=前进(负dy)，下=后退
-  curWz = -(dx/R)*speed*2; // 左=左转(正wz)，右=右转；转向放大2倍
-  $('#drv').textContent=`vx=${curVx.toFixed(2)}  wz=${curWz.toFixed(2)}`;
+function makeJoystick(opts){
+  // opts: {pad, stick, hint, defHint, map(nx,ny,speed)->{vx,vy,wz}}
+  const pad=$(opts.pad), stick=$(opts.stick);
+  let dragging=false, cur={vx:0,vy:0,wz:0}, timer=null;
+  const R=95-33;  // pad半径95 - stick半径33
+
+  function set(dx,dy){
+    const dist=Math.hypot(dx,dy);
+    if(dist>R){ dx=dx/dist*R; dy=dy/dist*R; }
+    stick.style.transform=`translate(${dx}px,${dy}px)`;
+    const speed=+$('#speed').value||0.3;
+    cur=opts.map(dx/R, dy/R, speed);
+    $(opts.hint).textContent=`vx=${cur.vx.toFixed(2)} vy=${cur.vy.toFixed(2)} wz=${cur.wz.toFixed(2)}`;
+  }
+  function reset(){ stick.style.transform='translate(0,0)'; cur={vx:0,vy:0,wz:0}; $(opts.hint).textContent=opts.defHint; }
+  function xy(ev){ const r=pad.getBoundingClientRect(); const p=ev.touches?ev.touches[0]:ev; return [p.clientX-r.left-r.width/2, p.clientY-r.top-r.height/2]; }
+  function start(ev){
+    ev.preventDefault();
+    if(!selected().length){ log('⚠ 请先勾选机器人'); return; }
+    if(activePad && activePad!==pad){ log('⚠ 另一个摇杆正在使用'); return; }
+    activePad=pad; dragging=true; stick.classList.add('on');
+    const [dx,dy]=xy(ev); set(dx,dy);
+    if(!timer) timer=setInterval(()=>{ if(dragging) publish('drive',{vx:cur.vx,vy:cur.vy,wz:cur.wz}); },200);
+  }
+  function move(ev){ if(dragging){ ev.preventDefault(); const [dx,dy]=xy(ev); set(dx,dy);} }
+  function end(){
+    if(!dragging) return;
+    dragging=false; stick.classList.remove('on');
+    clearInterval(timer); timer=null; reset(); activePad=null;
+    publish('stop'); log('🕹 松手 -> 停止');
+  }
+  pad.addEventListener('mousedown',start);
+  window.addEventListener('mousemove',move);
+  window.addEventListener('mouseup',end);
+  pad.addEventListener('touchstart',start,{passive:false});
+  pad.addEventListener('touchmove',move,{passive:false});
+  window.addEventListener('touchend',end);
 }
-function resetStick(){
-  stick.style.transform='translate(0,0)';
-  curVx=0; curWz=0;
-  $('#drv').textContent='按住摇杆推动方向；松手自动停。上下=前进/后退，左右=转向。';
-}
-function padXY(ev){
-  const r=pad.getBoundingClientRect();
-  const p=ev.touches?ev.touches[0]:ev;
-  return [p.clientX-r.left-r.width/2, p.clientY-r.top-r.height/2];
-}
-function startDrive(ev){
-  ev.preventDefault();
-  if(!selected().length){ log('⚠ 请先勾选机器人'); return; }
-  dragging=true; stick.classList.add('on');
-  const [dx,dy]=padXY(ev); setStick(dx,dy);
-  if(!driveTimer) driveTimer=setInterval(()=>{ if(dragging) publish('drive',{vx:curVx,vy:0,wz:curWz}); },200);
-}
-function moveDrive(ev){ if(dragging){ ev.preventDefault(); const [dx,dy]=padXY(ev); setStick(dx,dy);} }
-function endDrive(){
-  if(!dragging) return;
-  dragging=false; stick.classList.remove('on');
-  clearInterval(driveTimer); driveTimer=null;
-  resetStick();
-  publish('stop'); log('🕹 松手 -> 停止');
-}
-pad.addEventListener('mousedown',startDrive);
-window.addEventListener('mousemove',moveDrive);
-window.addEventListener('mouseup',endDrive);
-pad.addEventListener('touchstart',startDrive,{passive:false});
-pad.addEventListener('touchmove',moveDrive,{passive:false});
-window.addEventListener('touchend',endDrive);
+
+// 摇杆1：行走 —— 上下=前进/后退(vx)，左右=转向(wz)
+makeJoystick({
+  pad:'#pad', stick:'#stick', hint:'#drv',
+  defHint:'上下=前进/后退，左右=转向',
+  map:(nx,ny,speed)=>({vx:-ny*speed, vy:0, wz:-nx*speed*2})
+});
+// 摇杆2：平移 —— 上下=前后平移(vx)，左右=左右平移(vy)，不转向
+makeJoystick({
+  pad:'#pad2', stick:'#stick2', hint:'#drv2',
+  defHint:'上下=前后平移，左右=左右平移',
+  map:(nx,ny,speed)=>({vx:-ny*speed, vy:-nx*speed, wz:0})
+});
 
 $('#selAll').onclick=()=>{robots.forEach(r=>r._sel=true);render();};
 $('#selNone').onclick=()=>{robots.forEach(r=>r._sel=false);render();};
