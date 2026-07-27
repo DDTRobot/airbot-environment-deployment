@@ -1051,7 +1051,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
       <label style="min-width:auto">舞速(rad/s)</label>
       <input type="number" id="danceSpeed" value="1.5" step="0.1" style="width:70px">
       <label style="min-width:auto">出声微调(秒)</label>
-      <input type="number" id="startDelay" value="0" min="0" max="15" step="0.1" style="width:70px">
+      <input type="number" id="startDelay" value="0" min="-5" max="15" step="0.1" style="width:70px">
       <label style="min-width:auto"><input type="checkbox" id="noLoop"> 不循环</label>
       <label style="min-width:auto"><input type="checkbox" id="noAudio"> 不放音频</label>
       <label style="min-width:auto"><input type="checkbox" id="dryRun"> 预演(不动机械臂)</label>
@@ -1062,7 +1062,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="hint">⚠️ 点“播放”会真实移动机械臂/D1，会弹窗二次确认。先勾“预演”只放音乐+打印时间线验证节拍。<br>
       “只 D1”不需要选轨迹（D1 跳的是内置编舞，非录制回放），需要机器人上装有 ROS2/ddt_msgs。<br>
-      网页出声时会<b>自动等机械臂就位后再出声</b>（分析节拍/移动耗时多久都会自动对齐）。「出声微调」一般填 0，若感觉音乐比动作早/晚可微调（正数=晚出声）。</div>
+      网页出声时会<b>自动等机械臂就位后再出声</b>（分析节拍/移动耗时多久都会自动对齐）。「出声微调」一般填 0；<b>正数=音乐晚出声</b>（机器人先动），<b>负数=音乐早出声</b>（机器人后动）。</div>
   </div>
 
   <!-- 日志 -->
@@ -1191,7 +1191,7 @@ async function playStart() {
   }
 
   const web = document.getElementById('webAudio').checked;
-  const startDelay = Math.max(0, parseFloat(document.getElementById('startDelay').value) || 0);
+  const startDelay = Math.max(-5, Math.min(15, parseFloat(document.getElementById('startDelay').value) || 0));
   let serverNoAudio = document.getElementById('noAudio').checked;
   // dry-run 只放音乐不动机械臂，无需就绪握手（服务器不会置位 play_ready）
   const handshake = web && !dry;
@@ -1231,10 +1231,20 @@ async function playStart() {
       document.getElementById('player').pause();
       return;
     }
-    if (startDelay > 0) await sleep(startDelay * 1000);  // 可选微调音画偏移
-    const played = await startWebAudio();
-    if (!played) { await api('/api/play/stop', {}); return; }
-    await api('/api/play/go', {});   // 通知服务器起跳节拍时钟
+    // 音画微调：只推迟其中一方，才会产生相对偏移。
+    //   正数 = 晚出声：先通知服务器起跳节拍时钟，等 startDelay 秒后再出声
+    //   负数 = 早出声：先出声，等 |startDelay| 秒后再通知服务器起跳
+    if (startDelay > 0) {
+      await api('/api/play/go', {});                 // 机器人先起跳
+      await sleep(startDelay * 1000);
+      const played = await startWebAudio();
+      if (!played) { await api('/api/play/stop', {}); return; }
+    } else {
+      const played = await startWebAudio();           // 先出声
+      if (!played) { await api('/api/play/stop', {}); return; }
+      if (startDelay < 0) await sleep(-startDelay * 1000);
+      await api('/api/play/go', {});                 // 通知服务器起跳节拍时钟
+    }
   } else {
     // dry-run 等无握手场景：直接出声（服务器同步放音/不放音由其自身逻辑处理）
     const played = await startWebAudio();
