@@ -1,0 +1,17 @@
+[Unit]
+Description=Start D1 airbot
+After=network.target
+
+[Service]
+Type=simple
+User=robot
+WorkingDirectory=/home/robot
+ExecStart=/usr/bin/script -q -c "airbot_server -i can1 -p 50051" /dev/null
+ExecStop=/usr/local/bin/d1_airbot_stop.sh
+KillMode=mixed
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
