@@ -1,0 +1,10 @@
+#!/bin/bash
+# postrm script for d1-airbot
+
+set -e
+
+systemctl daemon-reload
+
+#DEBHELPER#
+
+exit 0

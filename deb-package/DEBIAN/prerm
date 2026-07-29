@@ -1,0 +1,13 @@
+#!/bin/bash
+# prerm script for d1-airbot
+
+set -e
+
+systemctl stop d1_airbot_joy.service || true
+systemctl disable d1_airbot_joy.service || true
+systemctl stop d1_airbot_app.service || true
+systemctl disable d1_airbot_app.service || true
+
+#DEBHELPER#
+
+exit 0

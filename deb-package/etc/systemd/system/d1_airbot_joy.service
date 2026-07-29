@@ -1,0 +1,17 @@
+[Unit]
+Description=Start D1 airbot joy
+After=d1_airbot_app.service
+Requires=d1_airbot_app.service
+
+[Service]
+Type=simple
+User=robot
+Environment="ROS_DOMAIN_ID=42"
+Environment="ROS_LOCALHOST_ONLY=1"
+WorkingDirectory=/opt/d1-airbot
+ExecStart=/bin/bash -c "source /opt/ros/humble/setup.bash && source /home/robot/.bashrc && source /opt/d1_ros2/namespace.sh && python3 airbot_joy_D1.py --port 50051"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

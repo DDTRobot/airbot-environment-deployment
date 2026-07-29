@@ -1,0 +1,27 @@
+#!/bin/bash
+# postinst script for d1-airbot
+#
+# 只负责部署这两个 systemd 服务本身，不做任何环境搭建 (docker/slcan/pip)。
+# 环境搭建请在安装本包之前手动运行一次 install-prereqs.sh。
+#
+# d1_airbot_joy.service 只 enable 但不在这里 restart：摇杆控制改为在
+# D1 总控制台网页上按需启停，不随包安装自动开跑。
+
+set -e
+
+PKG_DIR=/opt/d1-airbot
+
+echo "==> 检查前置依赖"
+if ! command -v docker >/dev/null 2>&1; then
+    echo "错误: 未检测到 docker，请先运行 install-prereqs.sh 后再安装本包" >&2
+    exit 1
+fi
+
+chmod 755 "$PKG_DIR/airbot_joy_D1.py"
+chmod 755 /usr/local/bin/d1_airbot_stop.sh
+
+systemctl daemon-reload
+
+#DEBHELPER#
+
+exit 0

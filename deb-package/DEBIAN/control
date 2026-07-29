@@ -1,0 +1,12 @@
+Package: d1-airbot
+Version: 1.0
+Architecture: arm64
+Maintainer: wuyunzhou <wuyunzhou@directdrivetech.com>
+Depends: python3, docker-ce, systemd
+Description: D1 Airbot arm driver + joystick control services
+ Installs and manages d1_airbot_app.service (airbot_server CAN driver,
+ launches the airbot-runtime docker container) and d1_airbot_joy.service
+ (joystick teleop node, controlled on demand from the D1 main console web
+ dashboard). Requires running install-prereqs.sh once before this package
+ to set up docker/slcan/pip via apt (not done in postinst, to avoid
+ deadlocking the dpkg lock).
