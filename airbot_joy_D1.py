@@ -14,6 +14,7 @@ import math
 import time
 import argparse
 import sys
+import os
 
 try:
     from airbot_py.arm import AIRBOTPlay, RobotMode, SpeedProfile
@@ -465,10 +466,22 @@ class JoyArmControlNode(Node):
             exit(1)
 
 
+def detect_namespace(cli_namespace):
+    """确定ROS命名空间: 命令行显式指定 > 环境变量(source /opt/d1_ros2/namespace.sh设置的ROBOT_NS) > 默认值"""
+    if cli_namespace:
+        return cli_namespace
+    for key in ("ROBOT_NS", "ROBOT_NAMESPACE"):
+        val = os.environ.get(key)
+        if val:
+            return val.strip('/')
+    return 'tita3037207'
+
+
 def main(args=None):
     parser = argparse.ArgumentParser(description='机械臂摇杆控制节点')
-    parser.add_argument('--namespace', nargs='?', default='tita3037207',
-                       help='ROS命名空间 (默认: tita3037207)')
+    parser.add_argument('--namespace', nargs='?', default=None,
+                       help='ROS命名空间 (默认: 自动读取环境变量ROBOT_NS，'
+                            '需先 source /opt/d1_ros2/namespace.sh；未设置时兜底为tita3037207)')
     parser.add_argument('--port', type=int, default=50000,
                     help='机械臂连接端口 (默认: 50000)')
     # 添加强制使用SDK的参数[1,6](@ref)
@@ -477,16 +490,16 @@ def main(args=None):
 
     # 解析命令行参数
     args = parser.parse_args()
-    namespace = args.namespace
+    namespace = detect_namespace(args.namespace)
     port = args.port
-    print(f"命名空间: {args.namespace}")
+    print(f"命名空间: {namespace}")
     print(f"强制SDK模式: {args.force_sdk}")
     print("启动机械臂Joy控制节点...")
     rclpy.init(args=sys.argv)
 
     # 在with语句内创建节点并运行
     with AIRBOTPlay(url="localhost", port=port) as robot:  # 将连接对象命名为robot
-        joy_arm_control_node = JoyArmControlNode(robot, args.namespace, port=port, force_sdk=args.force_sdk)  # 将force_sdk参数传递给节点
+        joy_arm_control_node = JoyArmControlNode(robot, namespace, port=port, force_sdk=args.force_sdk)  # 将force_sdk参数传递给节点
         print("机械臂连接成功，节点开始运行...")
 
         try:
