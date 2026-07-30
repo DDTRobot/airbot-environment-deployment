@@ -38,7 +38,15 @@ import dance_to_music as dtm  # analyze_beats / segment_trajectory / load_traj /
 
 TRAJ_DIR = dtm.TRAJ_DIR  # dance/airbot_trajectories（由 dance_to_music 统一定义）
 MUSIC_DIR = os.path.dirname(os.path.abspath(__file__))  # 音乐上传到 dance/ 根目录
+SEQ_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'd1_sequences')  # D1 自定义动作序列
 AUDIO_EXTS = ('.mp3', '.wav', '.ogg', '.flac', '.m4a')
+
+# D1 自定义序列可选动作枚举（与 d1_dancer.SEQUENCE_ACTIONS 保持一致；这里独立定义，
+# 使序列的保存/校验不依赖需要 ROS2/rclpy 才能导入的 d1_dancer 模块）。
+D1_SEQUENCE_ACTIONS = (
+    '头右移', '头左移', '头下移', '头上移', '左歪头', '右歪头',
+    '平移-左', '平移-右', '平移-停', '蹲下', '起立',
+)
 
 # 机械臂连接参数（由命令行填入，供后台线程使用）
 ARM_URL = 'localhost'
@@ -326,6 +334,8 @@ class RobotController:
             d1_dip_interval=float(opts.get('d1_dip_interval', 5.0)),
             d1_dip_count=int(opts.get('d1_dip_count', 1)),
             d1_loco_speed=float(opts.get('d1_loco_speed', 0.3)),
+            d1_mode=opts.get('d1_mode', 'auto'),
+            d1_sequence=opts.get('d1_sequence'),
         )
 
         self.log(f'分析音频: {os.path.basename(A.music)} ...')
@@ -364,6 +374,8 @@ class RobotController:
     def _make_d1_dancer(self, A, beat_times):
         if A.who not in ('d1', 'both'):
             return None
+        if getattr(A, 'd1_mode', 'auto') == 'sequence':
+            return self._make_d1_sequence_dancer(A)
         try:
             from d1_dancer import D1Dancer
         except Exception as e:
@@ -377,6 +389,31 @@ class RobotController:
                 loco_dur=A.d1_loco_dur, sway_dur=A.d1_sway_dur,
                 dip_interval=A.d1_dip_interval, dip_count=A.d1_dip_count,
                 loco_speed=A.d1_loco_speed, beat_times=beat_times, logger=self.log)
+        except Exception as e:
+            self.log(f'[D1] 初始化失败: {e}')
+            return None
+
+    # ---- 自定义动作序列模式：加载已保存序列，构造 D1SequenceDancer ----
+    def _make_d1_sequence_dancer(self, A):
+        seq_name = getattr(A, 'd1_sequence', None)
+        if not seq_name:
+            self.log('[D1] 未选择自定义动作序列，将只运行机械臂部分。')
+            return None
+        try:
+            seq = load_sequence(seq_name)
+        except Exception as e:
+            self.log(f'[D1] 加载序列 {seq_name} 失败: {e}')
+            return None
+        try:
+            from d1_dancer import D1SequenceDancer
+        except Exception as e:
+            self.log(f'[D1] 无法导入 d1_dancer（需 ROS2/rclpy/ddt_msgs）: {e}')
+            self.log('     将只运行机械臂部分。')
+            return None
+        try:
+            return D1SequenceDancer(
+                namespace=A.d1_namespace, steps=seq['steps'], rate=A.d1_rate,
+                loco_speed=A.d1_loco_speed, logger=self.log)
         except Exception as e:
             self.log(f'[D1] 初始化失败: {e}')
             return None
@@ -701,6 +738,60 @@ def list_music():
 
 
 # =============================================================================
+# D1 自定义动作序列：存取（dance/d1_sequences/<name>.json）
+# =============================================================================
+def _seq_path(name):
+    return os.path.join(SEQ_DIR, f'{name}.json')
+
+
+def list_sequences():
+    out = []
+    if os.path.isdir(SEQ_DIR):
+        for fn in sorted(os.listdir(SEQ_DIR)):
+            if not fn.endswith('.json'):
+                continue
+            try:
+                with open(os.path.join(SEQ_DIR, fn), encoding='utf-8') as f:
+                    m = json.load(f)
+                steps = m.get('steps', [])
+                total = sum(float(s.get('seconds', 0)) for s in steps)
+                out.append({'name': m.get('name', fn[:-5]), 'n_steps': len(steps),
+                            'total_seconds': round(total, 1)})
+            except Exception:
+                out.append({'name': fn[:-5], 'n_steps': '?', 'total_seconds': '?'})
+    return out
+
+
+def load_sequence(name):
+    path = _seq_path(name)
+    if not os.path.exists(path):
+        raise FileNotFoundError(f'找不到动作序列: {path}')
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def save_sequence(name, steps, force):
+    if not steps:
+        raise ValueError('序列至少需要 1 个步骤')
+    clean = []
+    for s in steps:
+        action = s.get('action')
+        if action not in D1_SEQUENCE_ACTIONS:
+            raise ValueError(f'未知动作: {action}')
+        seconds = float(s.get('seconds', 0))
+        if seconds <= 0:
+            raise ValueError(f'动作 {action} 的秒数必须大于 0')
+        clean.append({'action': action, 'seconds': seconds})
+    os.makedirs(SEQ_DIR, exist_ok=True)
+    path = _seq_path(name)
+    if os.path.exists(path) and not force:
+        raise FileExistsError(f'序列 {name} 已存在，请勾选“覆盖”')
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'name': name, 'steps': clean}, f, ensure_ascii=False)
+    return clean
+
+
+# =============================================================================
 # HTTP 处理
 # =============================================================================
 class Handler(BaseHTTPRequestHandler):
@@ -744,6 +835,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({'items': list_trajectories()})
         elif path == '/api/music':
             self._send_json({'items': list_music()})
+        elif path == '/api/d1_sequences':
+            self._send_json({'items': list_sequences(), 'actions': list(D1_SEQUENCE_ACTIONS)})
+        elif path.startswith('/api/d1_sequences/'):
+            from urllib.parse import unquote
+            name = os.path.basename(unquote(path[len('/api/d1_sequences/'):]))
+            try:
+                self._send_json(load_sequence(name))
+            except Exception as e:
+                self._send_json({'error': str(e)}, 404)
         elif path.startswith('/music/'):
             self._serve_music(path)
         else:
@@ -826,6 +926,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/play/go':
                 ok, msg = CTRL.play_go()
                 self._send_json({'ok': ok, 'msg': msg}, 200 if ok else 400)
+            elif path == '/api/d1_sequences/save':
+                self._handle_d1_sequence_save()
+            elif path == '/api/d1_sequences/delete':
+                self._handle_d1_sequence_delete()
             else:
                 self._send_json({'error': 'not found'}, 404)
         except Exception as e:
@@ -854,8 +958,38 @@ class Handler(BaseHTTPRequestHandler):
         if data.get('who') != 'd1' and not data.get('name'):
             self._send_json({'ok': False, 'msg': '请选择要播放的轨迹'}, 400)
             return
+        # D1 走自定义序列时必须选一个序列
+        if data.get('who') in ('d1', 'both') and data.get('d1_mode') == 'sequence' \
+                and not data.get('d1_sequence'):
+            self._send_json({'ok': False, 'msg': '请选择 D1 自定义动作序列'}, 400)
+            return
         ok, msg = CTRL.start_play(data)
         self._send_json({'ok': ok, 'msg': msg}, 200 if ok else 409)
+
+    def _handle_d1_sequence_save(self):
+        data = self._read_json()
+        name = (data.get('name') or '').strip()
+        if not name:
+            self._send_json({'ok': False, 'msg': '请填写序列名'}, 400)
+            return
+        try:
+            clean = save_sequence(name, data.get('steps') or [], bool(data.get('force')))
+        except Exception as e:
+            self._send_json({'ok': False, 'msg': str(e)}, 400)
+            return
+        CTRL.log(f'保存 D1 动作序列: {name}（{len(clean)} 步）')
+        self._send_json({'ok': True, 'msg': f'已保存 {name}（{len(clean)} 步）'})
+
+    def _handle_d1_sequence_delete(self):
+        data = self._read_json()
+        name = os.path.basename((data.get('name') or '').strip())
+        path = _seq_path(name)
+        if not name or not os.path.exists(path):
+            self._send_json({'ok': False, 'msg': '找不到该序列'}, 404)
+            return
+        os.remove(path)
+        CTRL.log(f'删除 D1 动作序列: {name}')
+        self._send_json({'ok': True, 'msg': f'已删除 {name}'})
 
     def _handle_upload(self):
         ctype = self.headers.get('Content-Type', '')
@@ -1030,6 +1164,14 @@ PAGE_HTML = r"""<!DOCTYPE html>
         <option value="both">机械臂 + D1 一起</option>
       </select>
     </div>
+    <div class="row" id="d1ModeRow" style="display:none">
+      <label>D1 编舞方式</label>
+      <select id="d1Mode" onchange="onD1ModeChange()">
+        <option value="auto">自动编舞（卡音乐节拍）</option>
+        <option value="sequence">自定义动作序列</option>
+      </select>
+      <select id="d1SeqSelect" style="display:none"><option value="">（加载中）</option></select>
+    </div>
     <div class="row">
       <label>选择轨迹</label>
       <select id="playName"><option value="">（加载中）</option></select>
@@ -1062,7 +1204,31 @@ PAGE_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="hint">⚠️ 点“播放”会真实移动机械臂/D1，会弹窗二次确认。先勾“预演”只放音乐+打印时间线验证节拍。<br>
       “只 D1”不需要选轨迹（D1 跳的是内置编舞，非录制回放），需要机器人上装有 ROS2/ddt_msgs。<br>
-      网页出声时会<b>自动等机械臂就位后再出声</b>（分析节拍/移动耗时多久都会自动对齐）。「出声微调」一般填 0；<b>正数=音乐晚出声</b>（机器人先动），<b>负数=音乐早出声</b>（机器人后动）。</div>
+      网页出声时会<b>自动等机械臂就位后再出声</b>（分析节拍/移动耗时多久都会自动对齐）。「出声微调」一般填 0；<b>正数=音乐晚出声</b>（机器人先动），<b>负数=音乐早出声</b>（机器人后动）。<br>
+      D1 编舞方式选“自定义动作序列”时，机器人严格按你在下面④卡片里编辑的动作+秒数顺序播放，<b>不跟音乐节拍换算</b>，播完一轮就循环下一轮。</div>
+  </div>
+
+  <!-- D1 动作编辑 -->
+  <div class="card">
+    <h2>④ D1 动作编辑（自定义动作顺序 + 每步秒数）</h2>
+    <div class="row">
+      <label>序列名</label>
+      <input type="text" id="seqName" placeholder="如 seq1">
+      <label><input type="checkbox" id="seqForce"> 覆盖同名</label>
+      <label style="min-width:auto">加载已有</label>
+      <select id="seqSelect" onchange="seqLoadSelected()"><option value="">（选择序列）</option></select>
+    </div>
+    <div id="seqSteps"></div>
+    <div class="row">
+      <button class="btn-blue" onclick="seqAddStep()">+ 添加一步</button>
+      <span class="hint">总时长 <b id="seqTotal">0</b> 秒</span>
+    </div>
+    <div class="row">
+      <button class="btn-green" onclick="seqSave()">💾 保存序列</button>
+      <button class="btn-red" onclick="seqDelete()">🗑 删除已选序列</button>
+    </div>
+    <div class="hint">每一步选一个动作 + 填这个动作要做多少秒；保存后可在③播放区“D1 编舞方式”里选“自定义动作序列”播放。<br>
+      “蹲下/起立”后紧接的下一步会自动补一帧平地模式激活底盘，无需手动加。</div>
   </div>
 
   <!-- 日志 -->
@@ -1090,6 +1256,13 @@ function onWhoChange() {
   const who = document.getElementById('playWho').value;
   // 只 D1 时不需要轨迹，禁用轨迹下拉
   document.getElementById('playName').disabled = (who === 'd1');
+  document.getElementById('d1ModeRow').style.display = (who === 'd1' || who === 'both') ? 'flex' : 'none';
+  onD1ModeChange();
+}
+
+function onD1ModeChange() {
+  const seqMode = document.getElementById('d1Mode').value === 'sequence';
+  document.getElementById('d1SeqSelect').style.display = seqMode ? 'inline-block' : 'none';
 }
 
 function onMusicChange() {
@@ -1185,6 +1358,9 @@ async function playStart() {
   if (!music) { alert('请选择音乐'); return; }
   if (who !== 'd1' && !name) { alert('请选择要播放的轨迹'); return; }
   if (who === 'd1' && dry) { alert('“只 D1”不支持预演，请取消勾选预演'); return; }
+  const d1Mode = (who === 'd1' || who === 'both') ? document.getElementById('d1Mode').value : 'auto';
+  const d1Sequence = document.getElementById('d1SeqSelect').value;
+  if (d1Mode === 'sequence' && !d1Sequence) { alert('请选择 D1 自定义动作序列'); return; }
   if (!dry) {
     const subj = who === 'd1' ? 'D1 底盘' : (who === 'both' ? '机械臂和 D1' : '机械臂');
     if (!confirm('⚠️ 安全确认\n\n即将真实移动'+subj+'并按节拍播放。\n请确认周围留足空间、无人靠近！\n\n确认开始？')) return;
@@ -1214,6 +1390,8 @@ async function playStart() {
     dry_run: dry,
     start_delay: startDelay,
     web_audio: handshake,   // 服务器据此决定是否走“就绪握手”
+    d1_mode: d1Mode,
+    d1_sequence: d1Sequence,
   });
   if (!r.ok) {
     alert(r.msg);
@@ -1293,7 +1471,125 @@ async function refreshLists() {
   ms.value = mc;
   listDiv.textContent = names.length ? names.join('　|　') : '（暂无音乐，请先上传）';
   onMusicChange();
+
+  await refreshSequences();
 }
+
+// ---- D1 自定义动作序列编辑 ----
+let seqActions = [
+  '头右移','头左移','头下移','头上移','左歪头','右歪头',
+  '平移-左','平移-右','平移-停','蹲下','起立',
+];
+
+function seqRowHtml(action, seconds) {
+  const opts = seqActions.map(a =>
+    `<option value="${a}"${a===action?' selected':''}>${a}</option>`).join('');
+  return `<div class="row seq-step">
+    <select class="seqAction">${opts}</select>
+    <input type="number" class="seqSeconds" value="${seconds}" min="0.05" step="0.1" style="width:80px"> 秒
+    <button class="btn-gray" onclick="seqMoveStep(this,-1)">↑</button>
+    <button class="btn-gray" onclick="seqMoveStep(this,1)">↓</button>
+    <button class="btn-red" onclick="seqRemoveStep(this)">✕</button>
+  </div>`;
+}
+
+function seqAddStep() {
+  document.getElementById('seqSteps').insertAdjacentHTML('beforeend', seqRowHtml(seqActions[0], 1.0));
+  seqUpdateTotal();
+}
+
+function seqRemoveStep(btn) {
+  btn.closest('.seq-step').remove();
+  seqUpdateTotal();
+}
+
+function seqMoveStep(btn, dir) {
+  const row = btn.closest('.seq-step');
+  if (dir < 0 && row.previousElementSibling) {
+    row.parentNode.insertBefore(row, row.previousElementSibling);
+  } else if (dir > 0 && row.nextElementSibling) {
+    row.parentNode.insertBefore(row.nextElementSibling, row);
+  }
+}
+
+function seqUpdateTotal() {
+  let total = 0;
+  document.querySelectorAll('#seqSteps .seq-step').forEach(row => {
+    total += parseFloat(row.querySelector('.seqSeconds').value) || 0;
+  });
+  document.getElementById('seqTotal').textContent = total.toFixed(1);
+}
+
+function seqReadSteps() {
+  const steps = [];
+  document.querySelectorAll('#seqSteps .seq-step').forEach(row => {
+    steps.push({
+      action: row.querySelector('.seqAction').value,
+      seconds: parseFloat(row.querySelector('.seqSeconds').value) || 0,
+    });
+  });
+  return steps;
+}
+
+function seqRenderSteps(steps) {
+  const box = document.getElementById('seqSteps');
+  box.innerHTML = '';
+  (steps || []).forEach(s => box.insertAdjacentHTML('beforeend', seqRowHtml(s.action, s.seconds)));
+  seqUpdateTotal();
+}
+
+async function refreshSequences() {
+  const r = await api('/api/d1_sequences');
+  if (r.actions && r.actions.length) seqActions = r.actions;
+  const fillSelect = (sel, placeholder) => {
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">${placeholder}</option>`;
+    (r.items || []).forEach(it => {
+      const o = document.createElement('option');
+      o.value = it.name; o.textContent = `${it.name}（${it.n_steps}步 ${it.total_seconds}s）`;
+      sel.appendChild(o);
+    });
+    sel.value = cur;
+  };
+  fillSelect(document.getElementById('d1SeqSelect'), '（选择序列）');
+  fillSelect(document.getElementById('seqSelect'), '（选择序列）');
+}
+
+async function seqLoadSelected() {
+  const name = document.getElementById('seqSelect').value;
+  if (!name) { seqRenderSteps([]); document.getElementById('seqName').value = ''; return; }
+  const r = await api('/api/d1_sequences/' + encodeURIComponent(name));
+  if (r.error) { alert(r.error); return; }
+  document.getElementById('seqName').value = r.name || name;
+  seqRenderSteps(r.steps || []);
+}
+
+async function seqSave() {
+  const name = document.getElementById('seqName').value.trim();
+  if (!name) { alert('请填写序列名'); return; }
+  const steps = seqReadSteps();
+  if (!steps.length) { alert('请至少添加一步'); return; }
+  const r = await api('/api/d1_sequences/save', {
+    name, steps, force: document.getElementById('seqForce').checked,
+  });
+  alert(r.msg);
+  if (r.ok) await refreshSequences();
+}
+
+async function seqDelete() {
+  const name = document.getElementById('seqSelect').value;
+  if (!name) { alert('请先在“加载已有”里选择要删除的序列'); return; }
+  if (!confirm(`确认删除序列 ${name}？`)) return;
+  const r = await api('/api/d1_sequences/delete', { name });
+  alert(r.msg);
+  if (r.ok) { seqRenderSteps([]); document.getElementById('seqName').value = ''; await refreshSequences(); }
+}
+
+document.getElementById('seqSteps').addEventListener('input', (e) => {
+  if (e.target.classList.contains('seqSeconds')) seqUpdateTotal();
+});
+if (!document.querySelectorAll('#seqSteps .seq-step').length) seqAddStep();
+
 
 let lastState = '';
 async function poll() {
@@ -1350,6 +1646,7 @@ def main():
     ARM_PORT = args.arm_port
 
     os.makedirs(TRAJ_DIR, exist_ok=True)
+    os.makedirs(SEQ_DIR, exist_ok=True)
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f'AIRBOT 网页控制台已启动：http://{args.host}:{args.port}')
     print(f'（监听所有网卡时，请用机器真实 IP 访问，例如 http://<机器IP>:{args.port}）')

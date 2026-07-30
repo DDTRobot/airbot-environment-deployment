@@ -277,3 +277,166 @@ class D1Dancer:
         # 起立：置位，让下一轮进入动作阶段前先补一帧平地模式激活
         self._need_loco_activate = True
         return self._base_msg('transform_up'), '起立(transform_up)'
+
+
+# =============================================================================
+# 自定义动作序列舞者：用户按顺序编排"动作 + 秒数"，严格按真实秒数播放，不跟音乐节拍换算。
+# 与 D1Dancer 接口一致（namespace/rate/logger/start/stop），供 dance_web.py 二选一使用。
+# =============================================================================
+
+# 动作名 -> (fsm_mode, 附加数据)。附加数据含义随 fsm_mode 不同：
+#   rl_3  -> 四元数 (x, y, z, w)
+#   loco  -> 平移方向: +1(左) / -1(右) / 0(停)，实际速度乘以 loco_speed
+#   transform_down / transform_up -> 不需要附加数据
+ACTION_TO_MSG = {
+    '头右移': ('rl_3', _POSE['头右移']),
+    '头左移': ('rl_3', _POSE['头左移']),
+    '头下移': ('rl_3', _POSE['头下移']),
+    '头上移': ('rl_3', _POSE['头上移']),
+    '左歪头': ('rl_3', _POSE['左歪头']),
+    '右歪头': ('rl_3', _POSE['右歪头']),
+    '平移-左': ('loco', 1.0),
+    '平移-右': ('loco', -1.0),
+    '平移-停': ('loco', 0.0),
+    '蹲下': ('transform_down', None),
+    '起立': ('transform_up', None),
+}
+
+SEQUENCE_ACTIONS = list(ACTION_TO_MSG.keys())
+
+
+class D1SequenceDancer:
+    """按用户自定义的 [(动作, 秒数), ...] 顺序循环播放，不跟音乐节拍换算。"""
+
+    def __init__(self, namespace='d15019978', steps=None, rate=20.0,
+                 loco_speed=0.3, logger=None):
+        if not rclpy.ok():
+            rclpy.init()
+        self.node = rclpy.create_node('d1_sequence_dancer')
+
+        ns = (namespace or '').strip('/')
+        topic = f'/{ns}/command/user_command' if ns else 'command/user_command'
+        self.pub = self.node.create_publisher(UserCommand, topic, 10)
+        self.topic = topic
+
+        self.rate = max(1.0, rate)
+        self.loco_speed = loco_speed
+
+        # steps: [{'action': str, 'seconds': float}, ...]，至少 1 步，未知动作名跳过
+        clean = []
+        for s in (steps or []):
+            action = s.get('action')
+            if action not in ACTION_TO_MSG:
+                continue
+            seconds = max(0.05, float(s.get('seconds', 1.0)))
+            clean.append((action, seconds))
+        if not clean:
+            clean = [('起立', 1.0)]
+        self.steps = clean
+
+        # 每步的累计结束时刻（相对一个循环起点），用于按 t 定位当前处于第几步
+        self._bounds = []
+        acc = 0.0
+        for _, seconds in self.steps:
+            acc += seconds
+            self._bounds.append(acc)
+        self.cycle = acc if acc > 0 else 1.0
+
+        self._logger = logger
+        self._t0 = None
+        self._stop = threading.Event()
+        self._thread = None
+        self._last_label = None
+        self._need_loco_activate = False
+        self._last_step_key = None  # (cycle_num, step_idx)，用于识别"刚进入新的一步"
+
+    def _log(self, msg):
+        if self._logger:
+            self._logger(msg)
+        else:
+            print(msg)
+
+    def start(self, t0=None):
+        self._t0 = t0 if t0 is not None else time.time()
+        self._log(f'[D1] 开始跳舞（自定义序列），发布话题 {self.topic}  '
+                  f'共{len(self.steps)}步 循环时长={self.cycle:.1f}s')
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        try:
+            self.node.destroy_node()
+        except Exception:
+            pass
+        try:
+            if rclpy.ok():
+                rclpy.shutdown()
+        except Exception:
+            pass
+        self._log('[D1] 停止跳舞。')
+
+    def _run(self):
+        period = 1.0 / self.rate
+        while not self._stop.is_set():
+            t = time.time() - self._t0
+            msg, label = self._make(t)
+            try:
+                self.pub.publish(msg)
+            except Exception as e:
+                self._log(f'[D1] 发布失败: {e}')
+            if label != self._last_label:
+                self._last_label = label
+                self._log(f'[D1] -> {label}')
+            time.sleep(period)
+
+    def _base_msg(self, fsm_mode):
+        msg = UserCommand()
+        msg.header.stamp = self.node.get_clock().now().to_msg()
+        msg.header.frame_id = 'base_link'
+        msg.fsm_mode = fsm_mode
+        msg.pose.orientation.w = 1.0
+        return msg
+
+    def _step_index(self, tc):
+        for i, bound in enumerate(self._bounds):
+            if tc < bound:
+                return i
+        return len(self.steps) - 1
+
+    def _make(self, t):
+        cycle_num = int(t / self.cycle)
+        tc = t % self.cycle
+        idx = self._step_index(tc)
+        key = (cycle_num, idx)
+
+        if key != self._last_step_key:
+            self._last_step_key = key
+            prev_idx = idx - 1 if idx > 0 else len(self.steps) - 1
+            if self.steps[prev_idx][0] == '起立':
+                # 刚离开"起立"步：先补一帧平地模式激活底盘，否则动不了下一步
+                self._need_loco_activate = True
+        if self._need_loco_activate:
+            self._need_loco_activate = False
+            return self._base_msg('loco'), '平地模式(起立后激活)'
+
+        action, _seconds = self.steps[idx]
+        fsm_mode, data = ACTION_TO_MSG[action]
+
+        if fsm_mode == 'rl_3':
+            qx, qy, qz, qw = data
+            msg = self._base_msg('rl_3')
+            msg.pose.orientation.x = qx
+            msg.pose.orientation.y = qy
+            msg.pose.orientation.z = qz
+            msg.pose.orientation.w = qw
+            return msg, f'序列-{action}'
+
+        if fsm_mode == 'loco':
+            msg = self._base_msg('loco')
+            msg.twist.linear.y = float(data * self.loco_speed)
+            return msg, f'序列-{action}'
+
+        return self._base_msg(fsm_mode), f'序列-{action}'
