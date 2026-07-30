@@ -1066,37 +1066,137 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <title>AIRBOT 机械臂控制台</title>
 <style>
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-         margin: 0; background: #0f1220; color: #e6e8ef; }
-  header { background: #1a1f33; padding: 14px 20px; font-size: 20px; font-weight: 600;
-           border-bottom: 1px solid #2a3050; }
-  .wrap { max-width: 1000px; margin: 0 auto; padding: 16px; }
-  .card { background: #171b2e; border: 1px solid #2a3050; border-radius: 10px;
-          padding: 16px; margin-bottom: 16px; }
-  .card h2 { margin: 0 0 12px; font-size: 16px; color: #9fb4ff; }
-  label { display: inline-block; min-width: 88px; color: #aab0c6; }
-  input, select { background: #0f1220; border: 1px solid #384066; color: #e6e8ef;
-                  border-radius: 6px; padding: 6px 8px; font-size: 14px; }
+  :root {
+    --neon-cyan: #4df3ff;
+    --neon-purple: #b26bff;
+    --neon-green: #4dffb0;
+    --neon-amber: #ffb84d;
+    --neon-red: #ff5470;
+    --bg-deep: #05070f;
+    --bg-panel: rgba(15, 20, 38, .78);
+    --line: #2a3868;
+  }
+  html { scrollbar-color: var(--neon-cyan) #0a0d18; }
+  body {
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    margin: 0; min-height: 100vh; color: #dce6ff;
+    background: var(--bg-deep);
+    background-image:
+      radial-gradient(circle at 15% 0%, rgba(77,243,255,.14), transparent 40%),
+      radial-gradient(circle at 85% 15%, rgba(178,107,255,.14), transparent 45%),
+      linear-gradient(rgba(77,243,255,.06) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(77,243,255,.06) 1px, transparent 1px);
+    background-size: auto, auto, 34px 34px, 34px 34px;
+    background-attachment: fixed;
+    position: relative;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background: repeating-linear-gradient(180deg, rgba(77,243,255,.035) 0px, transparent 2px, transparent 4px);
+    animation: scan 9s linear infinite;
+  }
+  @keyframes scan { 0% { background-position: 0 0; } 100% { background-position: 0 400px; } }
+  header {
+    position: relative; z-index: 1;
+    background: linear-gradient(90deg, rgba(13,18,36,.95), rgba(20,16,42,.95));
+    padding: 16px 24px; font-size: 21px; font-weight: 700; letter-spacing: 1px;
+    border-bottom: 1px solid var(--neon-cyan);
+    box-shadow: 0 0 18px rgba(77,243,255,.35), 0 2px 24px rgba(0,0,0,.6);
+    color: #eafcff; text-shadow: 0 0 8px rgba(77,243,255,.9), 0 0 20px rgba(77,243,255,.4);
+    display: flex; align-items: center; gap: 10px;
+  }
+  header::after {
+    content: "SYSTEM ONLINE"; margin-left: auto; font-size: 11px; letter-spacing: 2px;
+    color: var(--neon-green); text-shadow: 0 0 6px rgba(77,255,176,.8);
+    border: 1px solid rgba(77,255,176,.5); border-radius: 4px; padding: 3px 8px;
+    animation: blink 2.4s ease-in-out infinite;
+  }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+  .wrap { position: relative; z-index: 1; max-width: 1000px; margin: 0 auto; padding: 20px 16px 40px; }
+  .card {
+    background: var(--bg-panel);
+    backdrop-filter: blur(6px);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 18px 20px;
+    margin-bottom: 18px;
+    position: relative;
+    box-shadow: 0 0 0 1px rgba(77,243,255,.05) inset, 0 8px 24px rgba(0,0,0,.35);
+    transition: box-shadow .25s ease, border-color .25s ease;
+  }
+  .card:hover { border-color: rgba(77,243,255,.55); box-shadow: 0 0 22px rgba(77,243,255,.12), 0 8px 24px rgba(0,0,0,.4); }
+  .card::before {
+    content: ""; position: absolute; top: -1px; left: -1px; width: 16px; height: 16px;
+    border-top: 2px solid var(--neon-cyan); border-left: 2px solid var(--neon-cyan);
+    filter: drop-shadow(0 0 4px var(--neon-cyan));
+  }
+  .card::after {
+    content: ""; position: absolute; bottom: -1px; right: -1px; width: 16px; height: 16px;
+    border-bottom: 2px solid var(--neon-purple); border-right: 2px solid var(--neon-purple);
+    filter: drop-shadow(0 0 4px var(--neon-purple));
+  }
+  .card h2 {
+    margin: 0 0 14px; font-size: 15px; letter-spacing: 1px; font-weight: 700;
+    color: #bfe9ff; text-transform: uppercase;
+    text-shadow: 0 0 6px rgba(77,243,255,.55);
+    padding-bottom: 8px; border-bottom: 1px solid rgba(77,243,255,.18);
+  }
+  label { display: inline-block; min-width: 88px; color: #8fa0d0; font-size: 13px; letter-spacing: .3px; }
+  input, select {
+    background: rgba(6,9,20,.85); border: 1px solid var(--line); color: #e6ecff;
+    border-radius: 4px; padding: 7px 9px; font-size: 14px;
+    transition: border-color .2s, box-shadow .2s;
+  }
+  input:focus, select:focus {
+    outline: none; border-color: var(--neon-cyan);
+    box-shadow: 0 0 0 1px rgba(77,243,255,.3), 0 0 10px rgba(77,243,255,.35);
+  }
   input[type=text], input[type=number] { width: 160px; }
-  .row { margin: 8px 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  button { border: none; border-radius: 6px; padding: 8px 16px; font-size: 14px;
-           cursor: pointer; color: #fff; }
-  .btn-green { background: #2e9e5b; } .btn-green:hover { background: #34b869; }
-  .btn-red { background: #c0392b; } .btn-red:hover { background: #e04b3b; }
-  .btn-blue { background: #2f6fd6; } .btn-blue:hover { background: #3a82f2; }
-  .btn-gray { background: #48506e; } .btn-gray:hover { background: #5a6389; }
-  button:disabled { opacity: .4; cursor: not-allowed; }
-  .pill { display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: 13px; }
-  .pill.idle { background: #2a3050; } .pill.busy { background: #b8862b; color:#111; }
-  #logbox { background: #0a0d18; border: 1px solid #2a3050; border-radius: 6px;
-            height: 220px; overflow-y: auto; padding: 8px; font-family: monospace;
-            font-size: 12px; white-space: pre-wrap; }
-  .hint { color: #7d859e; font-size: 12px; }
+  input[type=checkbox] { accent-color: var(--neon-cyan); }
+  .row { margin: 10px 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  button {
+    border: 1px solid transparent; border-radius: 4px; padding: 8px 18px; font-size: 13px;
+    font-weight: 600; letter-spacing: .5px; cursor: pointer; color: #fff;
+    background: #1b2140; transition: transform .12s, box-shadow .2s, filter .2s;
+    text-shadow: 0 0 6px rgba(0,0,0,.4);
+  }
+  button:hover { transform: translateY(-1px); filter: brightness(1.12); }
+  button:active { transform: translateY(0); }
+  .btn-green { background: linear-gradient(135deg,#0e7a4c,#17c47e); box-shadow: 0 0 12px rgba(23,196,126,.35); }
+  .btn-green:hover { box-shadow: 0 0 18px rgba(23,196,126,.6); }
+  .btn-red { background: linear-gradient(135deg,#8f2035,#ff4d6d); box-shadow: 0 0 12px rgba(255,77,109,.35); }
+  .btn-red:hover { box-shadow: 0 0 18px rgba(255,77,109,.6); }
+  .btn-blue { background: linear-gradient(135deg,#1c4fb0,#4da8ff); box-shadow: 0 0 12px rgba(77,168,255,.35); }
+  .btn-blue:hover { box-shadow: 0 0 18px rgba(77,168,255,.6); }
+  .btn-gray { background: linear-gradient(135deg,#3a4270,#5c689c); box-shadow: 0 0 10px rgba(92,104,156,.25); }
+  .btn-gray:hover { box-shadow: 0 0 16px rgba(92,104,156,.5); }
+  button:disabled { opacity: .35; cursor: not-allowed; filter: none; box-shadow: none; transform: none; }
+  .pill {
+    display: inline-block; padding: 4px 12px; border-radius: 3px; font-size: 12px;
+    letter-spacing: 1px; text-transform: uppercase; font-weight: 700; border: 1px solid transparent;
+  }
+  .pill.idle {
+    background: rgba(77,243,255,.08); color: var(--neon-cyan); border-color: rgba(77,243,255,.5);
+    text-shadow: 0 0 6px rgba(77,243,255,.8); animation: pulse-cyan 2.2s ease-in-out infinite;
+  }
+  .pill.busy {
+    background: rgba(255,184,77,.1); color: var(--neon-amber); border-color: rgba(255,184,77,.6);
+    text-shadow: 0 0 6px rgba(255,184,77,.8); animation: pulse-amber 1.1s ease-in-out infinite;
+  }
+  @keyframes pulse-cyan { 0%,100% { box-shadow: 0 0 4px rgba(77,243,255,.3); } 50% { box-shadow: 0 0 12px rgba(77,243,255,.7); } }
+  @keyframes pulse-amber { 0%,100% { box-shadow: 0 0 4px rgba(255,184,77,.3); } 50% { box-shadow: 0 0 14px rgba(255,184,77,.8); } }
+  #logbox {
+    background: #04060d; border: 1px solid rgba(77,243,255,.25); border-radius: 4px;
+    height: 220px; overflow-y: auto; padding: 10px; font-family: "Consolas","Courier New",monospace;
+    font-size: 12px; white-space: pre-wrap; color: #7ef6c4;
+    box-shadow: inset 0 0 20px rgba(77,243,255,.08);
+  }
+  .hint { color: #6f7ba0; font-size: 12px; line-height: 1.6; }
   .kf-only { display: none; }
 </style>
 </head>
 <body>
-<header>🤖 AIRBOT 机械臂控制台</header>
+<header>🤖 AIRBOT · 机械臂控制台</header>
 <div class="wrap">
 
   <div class="card">
