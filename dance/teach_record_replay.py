@@ -315,7 +315,7 @@ def main():
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--url', default='localhost')
-    common.add_argument('--port', type=int, default=50000)
+    common.add_argument('--port', type=int, default=50051)
 
     pr = sub.add_parser('record', parents=[common], help='拖动示教录制(连续轨迹)')
     pr.add_argument('--name', required=True, help='轨迹名')

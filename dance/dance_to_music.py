@@ -623,7 +623,7 @@ def main():
 
     pl = sub.add_parser('play', parents=[common], help='连接机械臂按节拍播放')
     pl.add_argument('--url', default='localhost')
-    pl.add_argument('--port', type=int, default=50000)
+    pl.add_argument('--port', type=int, default=50051)
     pl.add_argument('--no-loop', action='store_true',
                     help='动作段播完后不循环，只保持悬停直到音乐结束')
     pl.add_argument('--no-audio', action='store_true', help='不自动播放音频')

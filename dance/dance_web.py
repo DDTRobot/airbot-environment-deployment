@@ -12,11 +12,11 @@ dance_web.py —— AIRBOT 机械臂网页控制台
 
 用法：
   cd dance
-  python3 dance_web.py                       # 监听 0.0.0.0:8080
+  python3 dance_web.py                       # 监听 0.0.0.0:8082
   python3 dance_web.py --port 9000           # 换端口
   python3 dance_web.py --arm-url 192.168.1.5 # 机械臂地址
 
-浏览器打开 http://<机器真实IP>:8080
+浏览器打开 http://<机器真实IP>:8082
 （监听 0.0.0.0 表示所有网卡，浏览器里不要用 0.0.0.0，要用机器的真实 IP）
 
 安全：播放会真实移动机械臂，网页会弹窗二次确认；请确认周围留足空间、无人靠近。
@@ -50,7 +50,7 @@ D1_SEQUENCE_ACTIONS = (
 
 # 机械臂连接参数（由命令行填入，供后台线程使用）
 ARM_URL = 'localhost'
-ARM_PORT = 50000
+ARM_PORT = 50051
 
 
 # =============================================================================
@@ -1638,9 +1638,9 @@ def main():
     global ARM_URL, ARM_PORT
     p = argparse.ArgumentParser(description='AIRBOT 机械臂网页控制台')
     p.add_argument('--host', default='0.0.0.0', help='监听地址（默认 0.0.0.0 所有网卡）')
-    p.add_argument('--port', type=int, default=8080, help='网页端口（默认 8080）')
+    p.add_argument('--port', type=int, default=8082, help='网页端口（默认 8082）')
     p.add_argument('--arm-url', default='localhost', help='机械臂地址（默认 localhost）')
-    p.add_argument('--arm-port', type=int, default=50000, help='机械臂端口（默认 50000）')
+    p.add_argument('--arm-port', type=int, default=50051, help='机械臂端口（默认 50051）')
     args = p.parse_args()
     ARM_URL = args.arm_url
     ARM_PORT = args.arm_port
