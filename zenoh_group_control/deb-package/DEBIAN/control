@@ -1,9 +1,0 @@
-Package: zenoh-group-control
-Version: 1.0
-Architecture: all
-Maintainer: DirectDrive <support@directdrivetech.com>
-Description: Zenoh Group Control for D1 robots
- Group-control multiple D1 robots (stand / walk on flat ground) over Zenoh,
- independent of ROS_DOMAIN_ID. Each robot runs an agent (heartbeat + command
- bridge to local ROS); one host runs a web UI to discover and command them.
-Depends: python3, python3-pip
