@@ -1,0 +1,37 @@
+#!/bin/bash
+# postinst script for airbot-dance
+
+set -e
+
+PKG_DIR=/opt/airbot-dance
+WHEELS="$PKG_DIR/wheels"
+
+chmod 755 "$PKG_DIR"/*.py
+
+echo "==> 离线安装 Python 依赖（全部来自包内 $WHEELS，不联网）"
+# wheels/ 下已备好 airbot_py + numpy 2.x/scipy/librosa/soundfile 及其全部依赖。
+# --no-index 保证 pip 只从 $WHEELS 里拿包，不会去连 PyPI 也不会被系统 dist-packages
+# 里旧版 scipy（按 numpy 1.x 编译，和 numpy 2.x 有 ABI 冲突）干扰 ——
+# --user 装的包在 sys.path 中优先于系统 dist-packages，会覆盖掉旧的系统 scipy。
+if ls "$WHEELS"/*.whl >/dev/null 2>&1; then
+    sudo -u robot pip3 install --user --no-index --find-links="$WHEELS" \
+        airbot_py numpy scipy librosa soundfile || \
+        echo "警告: 离线依赖安装失败，机械臂/跟音乐播放功能可能不可用" >&2
+else
+    echo "警告: 未找到 $WHEELS 下的 wheel 文件，跳过依赖安装" >&2
+fi
+
+# 录制的轨迹/上传的音乐/保存的 D1 序列都写在安装目录下，需给 robot 用户写权限
+mkdir -p "$PKG_DIR/airbot_trajectories" "$PKG_DIR/d1_sequences"
+chown -R robot:robot "$PKG_DIR/airbot_trajectories" "$PKG_DIR/d1_sequences" "$PKG_DIR"
+
+systemctl daemon-reload
+
+# 网页控制台只在你选定的主机上跑 -> 只装 unit，不 enable/start。
+# 需要时手动：
+#     sudo systemctl start airbot_dance_web.service
+#     (可选) sudo systemctl enable airbot_dance_web.service
+
+#DEBHELPER#
+
+exit 0

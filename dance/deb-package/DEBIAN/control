@@ -1,0 +1,14 @@
+Package: airbot-dance
+Version: 1.0
+Architecture: arm64
+Maintainer: wuyunzhou <wuyunzhou@directdrivetech.com>
+Depends: python3, python3-pip, systemd
+Recommends: mpg123
+Description: AIRBOT arm + D1 music-synced dance toolkit
+ Teach-and-replay dance moves on the AIRBOT arm (drag-teach recording,
+ keyframe/continuous trajectories) and play them back synced to music beats
+ via librosa beat analysis. Also drives D1's built-in dance moves (auto
+ beat-synced choreography or a user-authored move sequence). Ships a
+ web console (dance_web.py) for recording / uploading music / playback
+ from the browser, plus the underlying CLI scripts. Web console unit is
+ installed but not auto-started (host-only, start manually).
