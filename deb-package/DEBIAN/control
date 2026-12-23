@@ -1,5 +1,5 @@
 Package: d1-airbot
-Version: 1.0
+Version: 2026.12.23
 Architecture: arm64
 Maintainer: wuyunzhou <wuyunzhou@directdrivetech.com>
 Depends: python3, docker-ce, systemd

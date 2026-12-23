@@ -27,6 +27,14 @@ cd airbot-environment-deployment
 python3 airbot_joy_D1.py --namespace d13042528 --port 50000
 ```
 
+
+2026.09之后的机器版本可以用以下命令启动遥控机械臂：
+```bash
+systemctl start d1_airbot_app.service
+systemctl start d1_airbot_joy.service
+```
+
+
 <img src="1.png" alt="演示" width="400">
 
 
